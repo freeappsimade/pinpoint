@@ -2,13 +2,21 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DB = ROOT / "data" / "jobs.db"
+# PINPOINT_DATA_DIR and PINPOINT_SETTINGS let a server keep the database and its settings outside the code folder.
+# Unset (the normal case), everything stays in data/ and config/ as before.
+DB = (Path(os.environ["PINPOINT_DATA_DIR"]) if os.environ.get("PINPOINT_DATA_DIR") else ROOT / "data") / "jobs.db"
+
+
+def settings_file() -> Path:
+    env = os.environ.get("PINPOINT_SETTINGS")
+    return Path(env) if env else ROOT / "config" / "settings.json"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -73,7 +81,7 @@ def init() -> None:
         con.execute("CREATE INDEX IF NOT EXISTS jobs_shown ON jobs(active, matched)")
         if not con.execute("SELECT 1 FROM sqlite_sequence WHERE name='added_companies'").fetchone():
             con.execute("INSERT INTO sqlite_sequence(name, seq) VALUES('added_companies', ?)", (ADDED_FROM - 1,))
-    f = ROOT / "config" / "settings.json"
+    f = settings_file()
     if not f.exists():
         try:
             f.write_text(json.dumps(SETTINGS, indent=2) + "\n", "utf-8")
@@ -130,7 +138,7 @@ SETTINGS = {"port": 8765, "companies_at_once": 24, "seconds_between_requests_per
 
 def settings() -> dict:
     base = dict(SETTINGS)
-    f = ROOT / "config" / "settings.json"
+    f = settings_file()
     if f.exists():
         base.update(json.loads(f.read_text("utf-8")))
     return base
