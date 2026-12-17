@@ -103,10 +103,14 @@ def follow_links(page: str, url: str) -> list[str]:
 async def discover(c: Client, company: dict, start: list[str]) -> tuple[list[dict], str]:
     """Return (sources best-first, the careers page that led there)."""
     d = company["domain"]
-    queue = list(start) or [f"https://careers.{d}", f"https://jobs.{d}", f"https://www.{d}/careers"]
+    usual = [f"https://careers.{d}", f"https://jobs.{d}", f"https://www.{d}/careers", f"https://www.{d}"]  # the home page last: its Careers link
+    # a careers page someone gave comes first; if it leads to nothing the scanner can read, the usual places are tried
+    queue, fallback = (list(start), usual) if start else (usual, [])
     seen, found, landed, errors = set(), [], "", []
     hosts: list[str] = []
-    while queue and len(seen) < MAX_PAGES:
+    while (queue or (fallback and not found)) and len(seen) < MAX_PAGES:
+        if not queue:
+            queue, fallback = fallback, []
         url = queue.pop(0)
         if url in seen:
             continue

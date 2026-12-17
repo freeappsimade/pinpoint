@@ -22,7 +22,7 @@ import httpx
 
 from . import __version__
 
-USER_AGENT = f"Mozilla/5.0 (compatible; F500JobSearch/{__version__}; personal job search, runs locally)"
+USER_AGENT = f"Mozilla/5.0 (compatible; pinpoint-jobsearch/{__version__}; personal job search, runs locally)"
 MAX_BODY = 12 * 1024 * 1024
 MAX_REDIRECTS = 5
 REQUEST_LIMIT = 120  # seconds for one complete response
@@ -80,7 +80,7 @@ def looks_challenged(status: int, headers, body: str) -> bool:
 
 # ---------------------------------------------------------------- robots.txt
 
-def parse_robots(text: str, agent: str = "f500jobsearch") -> tuple[list[tuple[str, bool]], list[str]]:
+def parse_robots(text: str, agent: str = "pinpoint-jobsearch") -> tuple[list[tuple[str, bool]], list[str]]:
     """Return (rules for our agent, or '*' when not named; sitemap URLs)."""
     groups: dict[str, list[tuple[str, bool]]] = {}
     sitemaps: list[str] = []

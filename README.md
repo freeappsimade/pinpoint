@@ -1,6 +1,6 @@
-# F500 Jobs
+# pinpoint
 
-Searches the career sites of the 500 largest US companies (2026 list) for the jobs you choose, and shows them in a web app on your own machine. It comes set up for security roles (vulnerability management, application security, GRC and related work), and every search term can be changed. Nothing is sent anywhere except the requests to the career sites.
+Searches the career sites of 695 companies for the jobs you choose: the 500 largest US companies (2026 list), 195 tech and security companies, and any others you add. It shows them in a web app on your own machine. It comes set up for security roles (vulnerability management, application security, GRC and related work), and every search term can be changed. Nothing is sent anywhere except the requests to the career sites.
 
 ## Run it
 
@@ -8,7 +8,7 @@ Searches the career sites of the 500 largest US companies (2026 list) for the jo
 ./run.sh
 ```
 
-The first run creates a private Python environment in `.venv` (needs Python 3.11 or newer, from https://www.python.org/downloads/), then opens http://127.0.0.1:8765. On Windows, double-click `run.bat` instead. The welcome page asks you to check the search terms, then press **Scan the top 100 first** to see results sooner, or **Scan all 500**. A first scan of all 500 can take over an hour.
+The first run creates a private Python environment in `.venv` (needs Python 3.11 or newer, from https://www.python.org/downloads/), then opens http://127.0.0.1:8765. On Windows, double-click `run.bat` instead. The welcome page asks you to check the search terms, then press **Scan tech & security first** to see results sooner, or **Scan all**. A first scan of every company can take over an hour.
 
 If the app is already running, `./run.sh` says so and opens it instead of starting a second copy. If another program is using port 8765, the app picks the next free port and prints the address to open.
 
@@ -17,13 +17,13 @@ The version number is printed when the app starts and shown at the bottom of the
 From the terminal, without the web page:
 
 ```
-./run.sh scan --top 50          # or --only "Cisco"
+./run.sh scan --top 50          # the first 50 in the list, or --only "Cisco"
 ./run.sh report                 # what the last scan could and couldn't read, by platform, with reasons
 ```
 
 ## Moving up from an earlier version
 
-1. On the **Applied** tab of the old app, click **Download a backup**. It covers every job you've applied to, saved or hidden, with your dates and Yes/No answers.
+1. On the **Applied** tab of the old app, click **Download a backup**. It covers every job you've applied to, saved or hidden, with your dates and Yes/No answers, and the companies you added. Backups from F500 Jobs, this app's earlier name, restore too.
 2. Stop the old app (Ctrl+C in its terminal) and unzip the new one next to it. Don't unzip it over the old folder or delete the old folder yet.
 3. Copy the old `data` folder into the new folder, replacing the empty one if there is one. It holds your jobs, saved and applied marks, settings and scan history. If that copy goes wrong, start the new app and use **Restore from a backup** on the Applied tab with the file from step 1.
 4. If you had edited `config/keywords.json` or `config/settings.json`, copy those into the new `config` folder too. An edited `keywords.json` is read once, on first start. After that, everything is changed on the **Search settings** tab.
@@ -51,10 +51,33 @@ Broad word first: many sites return their whole list for "security" within the l
 - **Applied tab.** Every job you mark as applied, with the date you applied and Yes/No buttons for whether the company contacted you and whether you had an interview. **Download a backup** saves all your marks to a file, and **Restore from a backup** puts them back.
 - **Where to look.** With **USA only** (the default), jobs whose offices are all outside the US are left off the Jobs tab. Jobs that don't say where they are stay listed. **Whole world** lists everything and brings back the Country filter. Scans read every posting either way, so switching takes effect at once.
 - **Scan schedule.** Scans run only when you press **Scan**, unless you choose every 4, 8, 12 or 24 hours. Scheduled scans run only while the app is running and the computer is awake. Please keep it to a few scans a day: every copy of this app scanning more often is how career sites come to block it.
+- **Scanning part of the list.** The menu next to **Scan** offers every company, each group (Largest US companies, Tech & security, and any groups you add) and your scan lists.
 - **Scan lists.** Group companies you care about, then pick the list in the menu next to **Scan**.
 - **One company's jobs.** On the Companies tab, click a company's name to see only its jobs. Press **×** beside the job count to see every company again.
-- **Leaving companies out.** On the Companies tab, untick **In scans** for companies you never want scanned.
+- **Leaving companies out.** On the Companies tab, untick **In scans** for companies you never want scanned. Companies you added can also be removed there.
 - **Reset all settings** at the bottom of Search settings puts every setting back to how the app came, after asking first. Your jobs, applications and marks are kept.
+
+## Adding companies
+
+On **Search settings → Companies**, paste a list or choose a CSV file. Each line needs a company name and its website. A careers page and a group name are optional:
+
+```
+name,website,careers_page,group
+CrowdStrike,crowdstrike.com,,Tech & security
+Acme Credit Union,acmecu.org,https://www.acmecu.org/careers,My list
+```
+
+**Check the list** shows what would happen to each line before anything is added:
+
+- **New** companies are added.
+- **Already listed** ones are skipped, matched by website domain or by name without "Inc.", "Corp." and the like.
+- **Repeated** lines and **problems**, such as a missing or local website, are skipped too.
+
+Companies without a group go into "My companies". The scanner works out which hiring platform each company uses the first time it scans them.
+
+Any AI chat can write such a list. The section has a prompt to copy: fill in the kind of companies and the place, paste the answer back, and check it. AI lists can contain mistakes. The check catches bad websites, not wrong companies.
+
+Added companies are stored in `data/jobs.db`, so app updates never remove them, and the backup on the Applied tab includes them. The two built-in groups are always included. To skip companies you don't want, untick them on the Companies tab.
 
 ## What the dates mean
 
@@ -66,9 +89,9 @@ Broad word first: many sites return their whole list for "security" within the l
 
 ```
 config/companies.json ─► scan.py ─► discover.py   which hiring platform is behind this careers page?
-  500 companies, each      │    └─► adapters.py   one adapter per platform, 19 in all
-  with an ordered list     │    └─► http.py       pacing, robots.txt, block detection, address checks
-  of places to look        ▼
+  695 built-in companies,  │    └─► adapters.py   one adapter per platform, 19 in all
+  plus the ones you add,   │    └─► http.py       pacing, robots.txt, block detection, address checks
+  each with places to look ▼
                        classify.py   category, office location, remote / hybrid / on-site
                            ▼
                        data/jobs.db (SQLite) ─► main.py ─► app/static (the page)
@@ -91,7 +114,7 @@ The work mode comes from the title, the location, the site's own field or the de
 
 ## When a site can't be read
 
-The Companies tab shows a status for all 500:
+The Companies tab shows a status for every company:
 
 | Status | Meaning |
 |---|---|
@@ -112,7 +135,7 @@ If a company moved to a new careers site, use **Set page** on its row and paste 
 
 - Search terms, categories and phrases: the **Search settings** tab.
 - `config/settings.json`: port, pacing and limits. It is created on first start. `companies_at_once` can go down if your connection struggles.
-- `config/companies.json`: the list and each company's sources.
+- `config/companies.json`: the built-in companies and each one's sources. App updates replace this file, so add your own companies on **Search settings → Companies** instead.
 
 Your data is one file, `data/jobs.db`, which also holds your search settings. Deleting it starts over, so download a backup of the settings first if you want to keep them.
 

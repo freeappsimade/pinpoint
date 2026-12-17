@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS term_hits (
   company_id INTEGER NOT NULL, term TEXT NOT NULL, kept INTEGER NOT NULL DEFAULT 0, only_this INTEGER NOT NULL DEFAULT 0,
   covered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(company_id, term));
 CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS added_companies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, domain TEXT NOT NULL UNIQUE, careers_url TEXT,
+  grp TEXT NOT NULL, added TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS scans (
   id INTEGER PRIMARY KEY, started TEXT NOT NULL, finished TEXT, companies INTEGER, read_ok INTEGER, new_jobs INTEGER,
   scope TEXT);
@@ -68,6 +71,8 @@ def init() -> None:
                 if name not in have:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
         con.execute("CREATE INDEX IF NOT EXISTS jobs_shown ON jobs(active, matched)")
+        if not con.execute("SELECT 1 FROM sqlite_sequence WHERE name='added_companies'").fetchone():
+            con.execute("INSERT INTO sqlite_sequence(name, seq) VALUES('added_companies', ?)", (ADDED_FROM - 1,))
     f = ROOT / "config" / "settings.json"
     if not f.exists():
         try:
@@ -76,8 +81,48 @@ def init() -> None:
             pass  # read-only folder: the built-in values still apply
 
 
-def companies() -> list[dict]:
-    return json.loads((ROOT / "config" / "companies.json").read_text("utf-8"))
+BUILTIN = Path(__file__).resolve().parent.parent / "config" / "companies.json"  # part of the app, wherever its data lives
+ADDED_FROM = 100001  # ids of companies people add start here, clear of the built-in ones
+_builtin: tuple[float, list] | None = None
+
+
+def builtin() -> list[dict]:
+    """The companies that come with the app (config/companies.json), each with its group."""
+    global _builtin
+    f = BUILTIN
+    stamp = f.stat().st_mtime
+    if not _builtin or _builtin[0] != stamp:
+        from .companies import LARGEST
+        _builtin = (stamp, [{**c, "group": c.get("group") or LARGEST, "added": False} for c in json.loads(f.read_text("utf-8"))])
+    return _builtin[1]
+
+
+def added(con, removed: bool = False) -> list[dict]:
+    """Companies people added. The scanner works out where each one posts jobs, starting from its careers page if given."""
+    sql = "SELECT * FROM added_companies" + ("" if removed else " WHERE removed=0") + " ORDER BY id"
+    return [{"id": r["id"], "name": r["name"], "domain": r["domain"], "group": r["grp"], "added": True, "removed": bool(r["removed"]),
+             "careers_page": r["careers_url"], "sources": [{"ats": "auto", "url": r["careers_url"]} if r["careers_url"] else {"ats": "auto"}]}
+            for r in con.execute(sql)]
+
+
+def companies(con=None, removed: bool = False) -> list[dict]:
+    """Every company: the built-in ones, then the added ones. With removed=True, also added ones since removed
+    (their saved and applied jobs still need a company name)."""
+    if con is None:
+        with db() as c:
+            return builtin() + added(c, removed)
+    return builtin() + added(con, removed)
+
+
+def add_companies(con, rows: list[dict]) -> int:
+    """Add checked rows (name, domain, careers_page, group). A company removed earlier comes back under its old id,
+    so jobs you marked there are found again."""
+    t = now()
+    for r in rows:
+        con.execute("""INSERT INTO added_companies(name, domain, careers_url, grp, added) VALUES(?,?,?,?,?)
+                       ON CONFLICT(domain) DO UPDATE SET name=excluded.name, careers_url=excluded.careers_url, grp=excluded.grp,
+                       added=excluded.added, removed=0""", (r["name"], r["domain"], r["careers_page"] or None, r["group"], t))
+    return len(rows)
 
 
 SETTINGS = {"port": 8765, "companies_at_once": 24, "seconds_between_requests_per_site": 0.6, "respect_robots": True, "details_per_company": 40}

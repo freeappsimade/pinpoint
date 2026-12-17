@@ -388,7 +388,7 @@ def reread(title, description, raw_locations, hint) -> tuple:
 
 # ---------------------------------------------------------------- trying a change out
 
-def preview(raw, names: dict[int, tuple[str, int]]) -> dict:
+def preview(raw, names: dict[int, str]) -> dict:
     """What saving this document would do to the postings seen so far. Changes nothing."""
     doc, errs = validate(raw)
     if errs:
@@ -422,8 +422,8 @@ def preview(raw, names: dict[int, tuple[str, int]]) -> dict:
             kept_titles[r["title"]] += 1
         if was == cats:
             continue
-        company, rank = names.get(r["company_id"], ("?", 0))
-        item = {"title": r["title"], "company": company, "rank": rank, "from": [O.labels.get(k, k) for k in was], "to": [N.labels[k] for k in cats]}
+        company = names.get(r["company_id"], "?")
+        item = {"title": r["title"], "company": company, "from": [O.labels.get(k, k) for k in was], "to": [N.labels[k] for k in cats]}
         (added if not was else removed if not cats else moved).append(item)
     counts: dict[str, Counter] = defaultdict(Counter)
     for c in N.cats:
@@ -437,7 +437,7 @@ def preview(raw, names: dict[int, tuple[str, int]]) -> dict:
             flat.update(c)
     out = {"errors": [], "warnings": warnings(doc, flat, len(rows), O.doc), "pool": len(rows), "before": n_before, "after": n_after, "categories": after, "was": before, "phrases": counts}
     for k, xs in (("added", added), ("removed", removed), ("moved", moved)):
-        xs.sort(key=lambda x: (x["rank"], x["title"]))
+        xs.sort(key=lambda x: (x["company"].lower(), x["title"]))
         out[k] = {"total": len(xs), "sample": xs[:100]}
     return out
 

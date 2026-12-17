@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the zip to share: dist/f500-jobs-<version>.zip
+# Builds the zip to share: dist/pinpoint-<version>.zip
 # Only the files listed below go in. Your data (data/), the Python environment (.venv) and your
 # config/settings.json are never included, and the finished zip is checked for them.
 set -e
@@ -15,7 +15,7 @@ NEVER = re.compile(r"(^|/)(data|\.venv|dist|\.trial|\.testenv|\.testtmp)(/|$)|(^
 EXECUTABLE = {"run.sh"}
 
 version = re.search(r'__version__ = "([^"]+)"', pathlib.Path("app/__init__.py").read_text("utf-8")).group(1)
-name = f"f500-jobs-{version}"
+name = f"pinpoint-{version}"
 out = pathlib.Path("dist") / f"{name}.zip"
 out.parent.mkdir(exist_ok=True)
 

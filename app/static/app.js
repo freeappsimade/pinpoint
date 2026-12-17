@@ -26,7 +26,7 @@ function el(tag, props = {}, ...kids) {
 const link = (url, text, cls) => (/^https:\/\//i.test(url) ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer", class: cls }, text) : el("span", {}, text));
 
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json", "x-app": "f500" }, body: JSON.stringify(body) });
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json", "x-app": "pinpoint" }, body: JSON.stringify(body) });
   if (!r.ok) { let d = {}; try { d = await r.json(); } catch { /* not JSON */ } throw Object.assign(new Error(d.error || `Request failed (${r.status})`), { status: r.status, data: d }); }
   return path === "/api/export" ? r.blob() : r.json();
 }
@@ -76,7 +76,8 @@ function passes(j, skip) {
 }
 function results() {
   const r = state.jobs.filter((j) => passes(j)), date = (j) => j.posted || "", found = (a, b) => b.first_seen.slice(0, 10).localeCompare(a.first_seen.slice(0, 10));
-  const by = { new: (a, b) => date(b).localeCompare(date(a)) || found(a, b) || a.rank - b.rank, old: (a, b) => !a.posted - !b.posted || date(a).localeCompare(date(b)) || found(b, a) || a.rank - b.rank, found: (a, b) => found(a, b) || date(b).localeCompare(date(a)) || a.rank - b.rank, rank: (a, b) => a.rank - b.rank || date(b).localeCompare(date(a)), company: (a, b) => a.company.localeCompare(b.company) || a.title.localeCompare(b.title) };
+  const co = (a, b) => a.company.localeCompare(b.company);
+  const by = { new: (a, b) => date(b).localeCompare(date(a)) || found(a, b) || co(a, b), old: (a, b) => !a.posted - !b.posted || date(a).localeCompare(date(b)) || found(b, a) || co(a, b), found: (a, b) => found(a, b) || date(b).localeCompare(date(a)) || co(a, b), company: (a, b) => a.company.localeCompare(b.company) || a.title.localeCompare(b.title) };
   return r.sort(by[f.sort] || by.new);
 }
 
@@ -98,7 +99,7 @@ function row(j) {
     el("div", { class: "line" },
       el("div", {},
         el("button", { type: "button", class: "title", "aria-expanded": String(open), on: { click: () => toggle(j) } }, j.title),
-        el("p", { class: "who" }, el("b", {}, j.employer || j.company), j.employer ? `, part of ${j.company}` : "", ` (#${j.rank}), ${catText(j)}`, j.active ? null : ", no longer listed")),
+        el("p", { class: "who" }, el("b", {}, j.employer || j.company), j.employer ? `, part of ${j.company}` : "", `, ${catText(j)}`, j.active ? null : ", no longer listed")),
       el("div", { class: "where" }, el("span", { class: `mode ${j.mode}` }, track(j.mode), MODE[j.mode]), el("span", {}, placeText(j))),
       el("div", { class: "when" }, el("span", { class: "lbl" }, "Posted: "), el("span", {}, postedText(j)),
         el("small", {}, j.posted ? (!j.posted_over && daysOld(j.posted) < 31 ? day(j.posted) : "") : `First found ${ago(j.first_seen).toLowerCase()}`), isNew(j) ? el("span", { class: "new" }, "New since last scan") : null),
@@ -158,13 +159,14 @@ function drawJobs() {
       e.replaceChildren(el("h2", {}, "No jobs from this company"), el("p", {}, "The last scan found none that match your search terms."), el("button", { type: "button", on: { click: () => go("#jobs") } }, "Show every company"));
     else if (state.jobs.length) e.replaceChildren(el("h2", {}, "No jobs match these filters"), el("p", {}, f.mode.length === 1 && f.mode[0] === "remote" ? "Many postings don't say whether they are remote. Tick “Not stated” to see those too." : "Widen the country, date or type of work, or reset the filters."), el("button", { type: "button", on: { click: reset } }, "Reset filters"));
     else if (state.scan.running) e.replaceChildren(el("h2", {}, "Scanning"), el("p", {}, "Jobs appear here as each company is read. You can keep this tab open or come back later."));
-    else e.replaceChildren(el("h2", {}, "Welcome to F500 Jobs"),
-      el("p", {}, "This app searches the career sites of America's 500 largest companies for the jobs you choose. Everything it finds stays on this computer."),
+    else e.replaceChildren(el("h2", {}, "Welcome to pinpoint"),
+      el("p", {}, `pinpoint searches the career sites of ${state.companies.length.toLocaleString()} companies for the jobs you choose: America's 500 largest, ${groupSize(TECH)} tech and security companies, and any you add. Everything it finds stays on this computer.`),
       el("ol", { class: "welcome" },
         el("li", {}, el("b", {}, "Check what it looks for. "), `It comes set up for security jobs${Object.keys(state.cats).length ? ` (${Object.values(state.cats).join(", ").toLowerCase()})` : ""}. To look for other work, change the search terms on `, el("a", { href: "#settings" }, "Search settings"), "."),
-        el("li", {}, el("b", {}, "Run a first scan. "), "The top 100 companies make a quick start. A first scan of all 500 can take over an hour, because every matching posting is opened once. You can use the app while it runs.")),
+        el("li", {}, el("b", {}, "Add companies you care about (optional). "), "Paste a list on ", el("a", { href: "#settings/companies" }, "Search settings"), ". A spreadsheet or an AI chat can make one for you."),
+        el("li", {}, el("b", {}, "Run a first scan. "), `The ${groupSize(TECH)} tech and security companies make a quick start. A first scan of all of them can take over an hour, because every matching posting is opened once. You can use the app while it runs.`)),
       el("div", { class: "do-row" },
-        el("button", { type: "button", class: "primary", on: { click: () => startScan("top100") } }, "Scan the top 100 first"), el("button", { type: "button", on: { click: () => startScan("all") } }, "Scan all 500")));
+        el("button", { type: "button", class: "primary", on: { click: () => startScan("group", TECH) } }, "Scan tech & security first"), el("button", { type: "button", on: { click: () => startScan("all") } }, `Scan all ${state.companies.length.toLocaleString()}`)));
   }
   drawGap();
 }
@@ -183,7 +185,7 @@ function drawApplied() {
   $("#a-body").replaceChildren(...list.map((j) => {
     const when = el("input", { type: "date", max: today(), "aria-label": `Date you applied for ${j.title}` }); when.value = j.applied_on || "";
     when.addEventListener("change", () => setApp(j, { applied_on: when.value || null }));
-    return el("tr", {}, el("td", {}, link(j.url, j.title, "jt"), el("div", { class: "sub" }, `${j.employer ? `${j.employer}, part of ${j.company}` : j.company} (#${j.rank})${j.active ? "" : ", no longer listed"}`)),
+    return el("tr", {}, el("td", {}, link(j.url, j.title, "jt"), el("div", { class: "sub" }, `${j.employer ? `${j.employer}, part of ${j.company}` : j.company}${j.active ? "" : ", no longer listed"}`)),
       el("td", {}, when), el("td", {}, yesNo(j, "contacted", "Contacted by company")), el("td", {}, yesNo(j, "interview", "Interview")));
   }));
 }
@@ -201,7 +203,7 @@ function yesNo(j, key, label) {
 $("#a-backup").addEventListener("click", async () => {
   try {
     const b = await api("/api/marks/backup"), url = URL.createObjectURL(new Blob([JSON.stringify(b, null, 1) + "\n"], { type: "application/json" }));
-    el("a", { href: url, download: `job-applications-backup-${today()}.json` }).click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    el("a", { href: url, download: `pinpoint-backup-${today()}.json` }).click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
     toast(`Backup downloaded: ${plural(b.jobs.length, "marked job")}.`);
   } catch (e) { toast(e.message); }
 });
@@ -245,7 +247,7 @@ function buildFilters() {
   form.country.replaceChildren(el("option", { value: "" }, "Any country"), ...names.map((n) => el("option", { value: n }, n)));
   for (const k of ["q", "place", "country", "age", "mark"]) form[k].value = f[k];
   form.country.closest("label").hidden = usOnly(); $("#region-note").hidden = !usOnly();
-  if (state.newFrom == null) f.fresh = false; form.fresh.checked = f.fresh; form.fresh.closest("label").hidden = state.newFrom == null; $("#sort").value = f.sort;
+  if (state.newFrom == null) f.fresh = false; form.fresh.checked = f.fresh; form.fresh.closest("label").hidden = state.newFrom == null; if (!["new", "old", "found", "company"].includes(f.sort)) f.sort = "new"; $("#sort").value = f.sort;
 }
 let searchSeq = 0;
 async function textSearch() {
@@ -272,7 +274,10 @@ function drawCompanies() {
   const note = $("#c-note"); note.hidden = state.cfilter !== "off";
   note.textContent = "These sites turned the scanner away or have no search it can read. Each link opens the company's own job search in your browser with the term filled in. If a link goes nowhere, paste the right page with “Set page”.";
   const fn = GROUPS.find((g) => g[0] === state.cfilter)[2], q = $("#c-q").value.trim().toLowerCase();
-  const list = state.companies.filter((c) => fn(c) && c.name.toLowerCase().includes(q));
+  const gs = groups(), gsel = $("#c-group"), gwas = gsel.value;
+  gsel.replaceChildren(el("option", { value: "" }, "All groups"), ...gs.map((g) => el("option", { value: g }, `${g} (${groupSize(g)})`)));
+  gsel.value = gs.includes(gwas) ? gwas : "";
+  const list = state.companies.filter((c) => fn(c) && c.name.toLowerCase().includes(q) && (!gsel.value || c.group === gsel.value));
   const ins = list.filter((c) => !c.skip), outs = list.filter((c) => c.skip), what = q || state.cfilter !== "all" ? "shown" : "";
   $("#c-bulk").replaceChildren(
     el("button", { type: "button", disabled: !outs.length, on: { click: () => leaveOut(outs, false) } }, `Include ${what ? `all ${what}` : "all"}${outs.length ? ` (${outs.length})` : ""}`),
@@ -281,10 +286,10 @@ function drawCompanies() {
     const [label, cls] = STATUS[c.status] || STATUS.never;
     const box = el("input", { type: "checkbox", "aria-label": `Include ${c.name} in scans` }); box.checked = !c.skip;
     box.addEventListener("change", () => leaveOut([c], !box.checked));
-    return el("tr", { class: c.skip ? "skipped" : null }, el("td", { class: "pick" }, box), el("td", { class: "n" }, String(c.rank)), el("td", {}, el("a", { class: "co-name", href: `#jobs/company/${c.id}`, title: `Show only ${c.name} jobs` }, el("b", {}, c.name)), el("div", { class: "sub" }, c.user_url || c.platform)),
+    return el("tr", { class: c.skip ? "skipped" : null }, el("td", { class: "pick" }, box), el("td", {}, el("a", { class: "co-name", href: `#jobs/company/${c.id}`, title: `Show only ${c.name} jobs` }, el("b", {}, c.name)), el("div", { class: "sub" }, c.user_url || c.platform)), el("td", { class: "grp" }, c.group),
       el("td", {}, el("span", { class: `st ${cls}` }, label), c.checked_at ? `, ${ago(c.checked_at).toLowerCase()}` : null, c.message ? el("div", { class: "sub" }, c.message) : null),
       el("td", { class: "n" }, c.jobs ? String(c.jobs) : ""), el("td", { class: "links" }, ...c.links.map((l) => link(l.url, l.label))),
-      el("td", { class: "do" }, el("button", { type: "button", on: { click: () => setPage(c) } }, "Set page"), el("button", { type: "button", disabled: state.scan.running, on: { click: () => startScan("one", c.id) } }, "Scan")));
+      el("td", { class: "do" }, el("button", { type: "button", on: { click: () => setPage(c) } }, "Set page"), c.added ? el("button", { type: "button", "aria-label": `Remove ${c.name}`, on: { click: () => removeCompany(c) } }, "Remove") : null, el("button", { type: "button", disabled: state.scan.running, on: { click: () => startScan("one", c.id) } }, "Scan")));
   }));
 }
 async function leaveOut(list, skip) {
@@ -296,19 +301,21 @@ async function leaveOut(list, skip) {
     await refresh();
   } catch (e) { list.forEach((c, i) => (c.skip = was[i])); drawCompanies(); drawScope(); toast(e.message); }
 }
-/* The scan menu says how many companies each choice covers once some are left out. */
+/* The scan menu: everything, each group of companies, and your scan lists, with how many each covers once some are left out. */
+const LARGEST = "Largest US companies", TECH = "Tech & security";
+const groupSize = (g) => state.companies.filter((c) => c.group === g).length;
+function groups() {
+  const order = (g) => (g === LARGEST ? 0 : g === TECH ? 1 : 2);
+  return [...new Set(state.companies.map((c) => c.group))].sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+}
 function drawScope() {
-  const sel = $("#scope"), was = load("scope", sel.value), out = state.companies.filter((c) => c.skip), top = out.filter((c) => c.rank <= 100).length, o = sel.options;
-  o[0].textContent = out.length ? `All companies, ${out.length} left out` : "All 500 companies";
-  o[1].textContent = top ? `Top 100, ${top} left out` : "Top 100 companies";
-  sel.querySelector("optgroup")?.remove();
-  if (state.lists?.length) {
-    const skip = new Set(out.map((c) => c.id));
-    sel.append(el("optgroup", { label: "Your scan lists" }, ...state.lists.map((l) => {
-      const n = l.companies.filter((i) => !skip.has(i)).length;
-      return el("option", { value: `list:${l.id}`, disabled: !n }, `${l.name} (${n ? plural(n, "company", "companies") : "all left out"})`);
-    })));
-  }
+  const sel = $("#scope"), was = load("scope", sel.value || "all"), skip = new Set(state.companies.filter((c) => c.skip).map((c) => c.id));
+  const count = (ids) => { const n = ids.filter((i) => !skip.has(i)).length; return { n, text: n === ids.length ? n.toLocaleString() : `${n} of ${ids.length}, ${ids.length - n} left out` }; };
+  const opt = (value, name, ids) => { const k = count(ids); return el("option", { value, disabled: !k.n }, `${name} (${k.n ? k.text : "all left out"})`); };
+  sel.replaceChildren(opt("all", "All companies", state.companies.map((c) => c.id)),
+    el("optgroup", { label: "Groups" }, ...groups().map((g) => opt(`group:${g}`, g, state.companies.filter((c) => c.group === g).map((c) => c.id)))),
+    el("option", { value: "unread" }, "Only ones not read yet"));
+  if (state.lists?.length) sel.append(el("optgroup", { label: "Your scan lists" }, ...state.lists.map((l) => opt(`list:${l.id}`, l.name, l.companies))));
   sel.value = [...sel.options].some((x) => x.value === was && !x.disabled) ? was : "all";
 }
 let editing;
@@ -316,7 +323,62 @@ function setPage(c) { editing = c; $("#src-title").textContent = `Careers page f
 
 /* ---------- scanning ---------- */
 async function startScan(scope, id) {
-  try { state.scan = await api("/api/scan", { scope, id }); drawScan(); drawJobs(); if (!$("#view-companies").hidden) drawCompanies(); poll(); } catch (e) { toast(e.message); }
+  try { state.scan = await api("/api/scan", scope === "group" ? { scope, group: id } : { scope, id }); drawScan(); drawJobs(); if (!$("#view-companies").hidden) drawCompanies(); poll(); } catch (e) { toast(e.message); }
+}
+/* ---------- adding companies ---------- */
+const AI_PROMPT = "List 50 [kind of] companies in [country or area] that hire [kind of work]. Answer only with CSV that has these columns: name,website,careers_page,group. Use each company's main website. Leave careers_page empty unless you are sure of the exact page. Put \"[a group name]\" in the group column.";
+const imp = { text: "", result: null, busy: false };
+const VERDICT = { new: ["New", "ok"], listed: ["Already listed", "never"], repeat: ["Repeated", "never"], problem: ["Problem", "off"] };
+function drawImport() {
+  if (!state.companies.length) return;
+  const mine = state.companies.filter((c) => c.added), gs = [...new Set(mine.map((c) => c.group))];
+  const box = el("textarea", { id: "imp-text", rows: 7, spellcheck: "false", "aria-label": "Companies to add, one per line", placeholder: "name,website,careers_page,group\nCrowdStrike,crowdstrike.com,,Tech & security\nAcme Credit Union,acmecu.org,,My list" });
+  box.value = imp.text;
+  box.addEventListener("input", () => {
+    imp.text = box.value;
+    if (imp.result) { imp.result = null; drawImport(); $("#imp-text").focus(); } else $("#imp-check").disabled = imp.busy || !imp.text.trim();  // a changed list must be checked again
+  });
+  const file = el("input", { type: "file", accept: ".csv,.tsv,.txt,text/csv,text/plain", class: "sr", tabindex: "-1", "aria-hidden": "true" });
+  file.addEventListener("change", async () => { const f = file.files[0]; if (!f) return; if (f.size > 500000) { toast("That file is too large. Add up to 1,000 companies at a time."); return; } imp.text = await f.text(); imp.result = null; drawImport(); checkImport(); });
+  const r = imp.result, copy = el("button", { type: "button", on: { click: () => navigator.clipboard.writeText(AI_PROMPT).then(() => toast("Copied. Fill in the brackets and paste it into any AI chat."), () => toast("Couldn't copy. Select the text instead.")) } }, "Copy");
+  $("#set-companies").replaceChildren(...[
+    el("p", { class: "hint" }, `pinpoint always scans America's 500 largest companies and ${groupSize(TECH)} tech and security companies. `,
+      mine.length ? `You've added ${plural(mine.length, "company", "companies")}${gs.length ? ` in ${gs.length === 1 ? `the group “${gs[0]}”` : `${gs.length} groups`}` : ""}. Remove one from its row on the ` : "Companies you add show up on the ", el("a", { href: "#companies" }, "Companies tab"), "."),
+    el("p", {}, "Give a name and a website for each company, one per line. A careers page and a group name are optional: pinpoint finds the careers page itself, and companies without a group go into “My companies”."),
+    el("details", { class: "ai" }, el("summary", {}, "Get a list from an AI chat or a spreadsheet"),
+      el("p", {}, "Ask any AI chat with this, after filling in the brackets:"),
+      el("div", { class: "prompt" }, el("p", {}, AI_PROMPT), copy),
+      el("p", { class: "hint" }, "From a spreadsheet, keep columns called name and website (careers_page and group are optional), save it as CSV and choose the file below. AI lists can contain mistakes: the check below catches missing or invalid websites, but not a wrong company.")),
+    box,
+    el("div", { class: "do-row" },
+      el("button", { type: "button", id: "imp-check", disabled: imp.busy || !imp.text.trim(), on: { click: checkImport } }, "Check the list"),
+      el("button", { type: "button", on: { click: () => file.click() } }, "Choose a CSV file"), file,
+      imp.text ? el("button", { type: "button", on: { click: () => { imp.text = ""; imp.result = null; drawImport(); } } }, "Clear") : null),
+    el("p", { class: "err", id: "imp-err", role: "alert" }),
+    r ? el("div", { class: "imp-result" },
+      el("p", { role: "status" }, el("b", {}, plural(r.counts.new, "new company", "new companies")), [r.counts.listed && `${r.counts.listed} already listed`, r.counts.repeat && `${r.counts.repeat} repeated`, r.counts.problem && plural(r.counts.problem, "problem")].filter(Boolean).map((x) => `, ${x}`).join(""), ". Only new ones are added."),
+      el("div", { class: "scroll" }, el("table", { class: "imp" }, el("thead", {}, el("tr", {}, el("th", { class: "n" }, "Line"), el("th", {}, "Company"), el("th", {}, "Group"), el("th", {}, "Result"))),
+        el("tbody", {}, ...r.rows.map((x) => el("tr", {}, el("td", { class: "n" }, String(x.line)), el("td", {}, el("b", {}, x.name || "—"), el("div", { class: "sub" }, [x.domain || x.website, x.careers_page].filter(Boolean).join(" · "))),
+          el("td", {}, x.group), el("td", {}, el("span", { class: `st ${VERDICT[x.status][1]}` }, VERDICT[x.status][0]), x.note ? el("div", { class: "sub" }, x.note) : null)))))),
+      el("div", { class: "do-row" }, el("button", { type: "button", class: "primary", disabled: imp.busy || !r.counts.new, on: { click: addImport } }, r.counts.new ? `Add ${plural(r.counts.new, "company", "companies")}` : "Nothing new to add"))) : null].filter(Boolean));
+}
+async function checkImport() {
+  imp.busy = true; drawImport();
+  try { imp.result = await api("/api/companies/check", { text: imp.text }); } catch (e) { imp.result = null; imp.busy = false; drawImport(); $("#imp-err").textContent = e.message; return; }
+  imp.busy = false; drawImport();
+}
+async function addImport() {
+  imp.busy = true; drawImport();
+  try {
+    const r = await api("/api/companies/add", { text: imp.text });
+    imp.text = ""; imp.result = null; imp.busy = false;
+    await refresh(); drawImport();
+    toast(`${plural(r.added, "company", "companies")} added. They're read on the next scan that includes them.`);
+  } catch (e) { imp.busy = false; drawImport(); $("#imp-err").textContent = e.message; }
+}
+async function removeCompany(c) {
+  if (!confirm(`Remove ${c.name}?\n\nIt won't be scanned and its jobs stop showing, except ones you saved or applied to. You can add it again later.`)) return;
+  try { await api("/api/companies/remove", { id: c.id }); toast(`${c.name} removed.`); await refresh(); if (!$("#view-companies").hidden) drawCompanies(); } catch (e) { toast(e.message); }
 }
 /* ---------- search links ---------- */
 const genTyped = { label: "", term: "" };
@@ -393,7 +455,7 @@ function openList(l) {
     rows.replaceChildren(...list.map((c) => {
       const box = el("input", { type: "checkbox" }); box.checked = listEdit.ids.has(c.id);
       box.addEventListener("change", () => { if (box.checked) listEdit.ids.add(c.id); else listEdit.ids.delete(c.id); tally(); });
-      return el("li", {}, el("label", { class: "check" }, box, el("span", { class: "rk" }, `#${c.rank}`), el("span", {}, c.name), c.skip ? el("small", {}, "left out of scans") : null));
+      return el("li", {}, el("label", { class: "check" }, box, el("span", {}, c.name), c.skip ? el("small", {}, "left out of scans") : null));
     }), ...(list.length ? [] : [el("li", { class: "hint" }, "No company matches.")]));
     tally();
   };
@@ -487,9 +549,9 @@ async function poll() {
 }
 async function refresh() {
   const [a, b, c, d, g] = await Promise.all([api("/api/jobs"), api("/api/companies"), api("/api/schedule"), api("/api/lists"), api("/api/general")]);
-  state.schedule = c; state.lists = d.lists; state.general = g; state.jobs = a.jobs; syncCats(a.categories); state.last = a.last_scan; state.newFrom = a.new_from; state.companies = b.companies; drawScope();
+  state.schedule = c; state.lists = d.lists; state.general = g; state.jobs = a.jobs; syncCats(a.categories); state.last = a.last_scan; state.newFrom = a.new_from; state.companies = b.companies.sort((x, y) => x.name.localeCompare(y.name)); drawScope();
   if (document.activeElement?.form !== $("#f")) buildFilters();
-  drawJobs(); if (!$("#view-companies").hidden) drawCompanies();
+  drawJobs(); if (!$("#view-companies").hidden) drawCompanies(); if (!$("#view-settings").hidden && !$("#set-companies").contains(document.activeElement)) drawImport();
   if (!$("#view-applied").hidden && !$("#view-applied").contains(document.activeElement)) drawApplied();
   if (!$("#view-settings").hidden) { drawLists(); drawGeneral(); }
 }
@@ -503,24 +565,26 @@ function route() {
     document.querySelector('[data-view="jobs"]').setAttribute("href", co == null ? "#jobs" : `#jobs/company/${co}`);  // the tab keeps the choice until it's cleared
   }
   show(VIEWS.includes(view) ? view : "jobs");
+  if (view === "settings" && sub === "companies") $("#h-companies").scrollIntoView({ block: "start" });
 }
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 function show(view) {
   for (const v of VIEWS) { const on = v === view, tab = document.querySelector(`[data-view="${v}"]`); $(`#view-${v}`).hidden = !on; if (on) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current"); }
-  if (view === "companies") drawCompanies(); else if (view === "settings") { openSettings(); drawSchedule(); drawLists(); drawGeneral(); } else if (view === "applied") drawApplied(); else drawJobs();
+  if (view === "companies") drawCompanies(); else if (view === "settings") { openSettings(); drawSchedule(); drawLists(); drawGeneral(); drawImport(); } else if (view === "applied") drawApplied(); else drawJobs();
 }
 
 /* ---------- wiring ---------- */
 addEventListener("hashchange", route);
 addEventListener("DOMContentLoaded", route);  // after settings.js has loaded
 $("#scope").addEventListener("change", (e) => save("scope", e.target.value));
-$("#scan-go").addEventListener("click", () => { const v = $("#scope").value; if (v.startsWith("list:")) startScan("list", v.slice(5)); else startScan(v); });
+$("#scan-go").addEventListener("click", () => { const v = $("#scope").value; if (v.startsWith("list:")) startScan("list", v.slice(5)); else if (v.startsWith("group:")) startScan("group", v.slice(6)); else startScan(v); });
 $("#scan-stop").addEventListener("click", async () => { try { await api("/api/scan/stop", {}); } catch (e) { toast(e.message); } });
 $("#more").addEventListener("click", () => { state.shown += PAGE; drawJobs(); });
 $("#reset").addEventListener("click", reset);
 $("#sort").addEventListener("change", (e) => { f.sort = e.target.value; changed(); });
 $("#sort-date").addEventListener("click", () => { f.sort = f.sort === "new" ? "old" : "new"; $("#sort").value = f.sort; changed(); });
 $("#c-q").addEventListener("input", drawCompanies);
+$("#c-group").addEventListener("change", drawCompanies);
 $("#f").addEventListener("submit", (e) => e.preventDefault());
 let typing;
 $("#f").addEventListener("input", (e) => {
@@ -531,7 +595,7 @@ $("#f").addEventListener("input", (e) => {
 $("#export").addEventListener("click", async () => {
   try {
     const url = URL.createObjectURL(await api("/api/export", { ids: results().map((j) => j.id) }));
-    el("a", { href: url, download: `f500-jobs-${new Date().toISOString().slice(0, 10)}.csv` }).click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    el("a", { href: url, download: `pinpoint-jobs-${new Date().toISOString().slice(0, 10)}.csv` }).click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   } catch (e) { toast(e.message); }
 });
 $("#src-cancel").addEventListener("click", () => $("#src").close());
@@ -543,7 +607,7 @@ if (matchMedia("(max-width: 52rem)").matches) $("#filters").open = false;
 
 (async () => {
   try {
-    api("/api/version").then((v) => { $("#about").textContent = `F500 Jobs, version ${v.version}. Mention this number when reporting a problem.`; }, () => {});
+    api("/api/version").then((v) => { $("#about").textContent = `pinpoint, version ${v.version}. Mention this number when reporting a problem.`; }, () => {});
     state.scan = await api("/api/scan"); await refresh(); drawScan(); if (f.q) textSearch(); if (state.scan.running) poll();
   } catch (e) { toast(e.message); }
 })();

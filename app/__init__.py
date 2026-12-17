@@ -1,2 +1,2 @@
-"""F500 Jobs: scans the career sites of the largest US companies for the jobs you choose."""
-__version__ = "1.0.0"
+"""pinpoint: scans the career sites of large US companies, and any you add, for the jobs you choose."""
+__version__ = "1.1.0"

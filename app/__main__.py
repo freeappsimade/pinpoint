@@ -32,7 +32,7 @@ def _ours(port: int) -> bool:
     """Is it this app that's already answering on that port?"""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/version", timeout=2) as r:
-            return json.loads(r.read()).get("app") == "f500jobsearch"
+            return json.loads(r.read()).get("app") == "pinpoint"
     except Exception:
         return False
 
@@ -51,7 +51,7 @@ def serve(open_browser: bool) -> None:
             use = p
             break
         if _ours(p):
-            print(f"F500 Jobs is already running. Open {show(p)}", flush=True)
+            print(f"pinpoint is already running. Open {show(p)}", flush=True)
             print("To restart it, press Ctrl+C in the terminal where it's running, then run ./run.sh again.", flush=True)
             if open_browser:
                 webbrowser.open(show(p))
@@ -62,7 +62,7 @@ def serve(open_browser: bool) -> None:
         print(f"Port {want} is in use by another program, so this time the app uses port {use}.", flush=True)
     port = use
     url = show(port)
-    print(f"F500 Jobs {__version__}. Open {url}   (Ctrl+C to quit)", flush=True)
+    print(f"pinpoint {__version__}. Open {url}   (Ctrl+C to quit)", flush=True)
     if open_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     uvicorn.run("app.main:app", host=host, port=port, log_level="warning")

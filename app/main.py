@@ -22,6 +22,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import __version__, filters, store
+from . import companies as C
 from .adapters import PLATFORM, language_copy, search_link
 from .classify import rules
 from .scan import scanner
@@ -51,7 +52,7 @@ class Guard:
             bad = (421, "Open this app at http://127.0.0.1")
         elif scope["method"] not in ("GET", "HEAD"):
             origin = h.get("origin")
-            if h.get("x-app") != "f500" or (origin and urlsplit(origin).netloc != h.get("host")):
+            if h.get("x-app") != "pinpoint" or (origin and urlsplit(origin).netloc != h.get("host")):
                 bad = (403, "Cross-site request refused")
         if bad:
             return await JSONResponse({"error": bad[1]}, bad[0])(scope, receive, send)
@@ -66,12 +67,15 @@ class Guard:
         await self.app(scope, receive, send_with_headers)
 
 
-COMPANIES = store.companies()
-BY_ID = {c["id"]: c for c in COMPANIES}
+def lookup(removed: bool = True) -> dict[int, dict]:
+    """Company by id. Removed companies are included by default: their saved and applied jobs still need a name."""
+    return {c["id"]: c for c in store.companies(removed=removed)}
+
+
 # A few companies are read through a subsidiary's own job site (Berkshire Hathaway through GEICO, for one). Those
 # sources carry a "brand", and a posting from that site is shown as that subsidiary, part of the parent company.
 BRANDS = {c["id"]: {urlsplit(s.get("base") or "https://" + s["host"]).hostname: s["brand"] for s in c["sources"] if s.get("brand") and (s.get("host") or s.get("base"))}
-          for c in COMPANIES}
+          for c in store.builtin()}
 
 
 def employer(company_id: int, url: str) -> str | None:
@@ -79,9 +83,9 @@ def employer(company_id: int, url: str) -> str | None:
     return b.get(urlsplit(url).hostname or "") if b else None
 
 
-def job_dict(r, full: bool = False) -> dict:
-    c = BY_ID.get(r["company_id"], {"name": "?", "rank": 0})
-    d = {"id": r["id"], "company": c["name"], "employer": employer(r["company_id"], r["url"]), "company_id": r["company_id"], "rank": c["rank"], "title": r["title"], "url": r["url"],
+def job_dict(r, full: bool = False, by: dict | None = None) -> dict:
+    c = (by if by is not None else lookup()).get(r["company_id"], {"name": "?"})
+    d = {"id": r["id"], "company": c["name"], "employer": employer(r["company_id"], r["url"]), "company_id": r["company_id"], "title": r["title"], "url": r["url"],
          "platform": r["platform"], "categories": json.loads(r["categories"]), "mode": r["work_mode"], "why": r["work_mode_why"],
          "locations": json.loads(r["locations"]), "countries": json.loads(r["countries"]), "posted": (r["posted"] or "")[:10] or None, "posted_over": (r["posted"] or "").endswith("~"), "salary": r["salary"],
          "first_seen": r["first_seen"], "first_scan": r["first_scan"], "last_seen": r["last_seen"], "active": r["active"],
@@ -94,13 +98,14 @@ def job_dict(r, full: bool = False) -> dict:
 
 def jobs(_req: Request):
     with store.db() as con:
-        # a company left out of scans isn't read any more, so its jobs would go stale: show only the ones marked
+        # a company left out of scans, or removed, isn't read any more, so its jobs would go stale: show only the ones marked
         rows = con.execute("SELECT * FROM jobs WHERE active=1 AND matched=1 AND company_id NOT IN (SELECT company_id FROM boards WHERE skip=1)"
-                           " OR mark IN ('saved','applied')").fetchall()
+                           " AND company_id NOT IN (SELECT id FROM added_companies WHERE removed=1) OR mark IN ('saved','applied')").fetchall()
         scans = con.execute("SELECT * FROM scans WHERE finished IS NOT NULL AND scope<>'one' ORDER BY id DESC").fetchall()
     last = dict(scans[0]) if scans else None
     # "new" means first seen by the latest scan; on the very first scan everything is, so nothing is flagged
-    return JSONResponse({"jobs": [job_dict(r) for r in rows], "last_scan": last, "categories": [{"id": c["id"], "label": c["label"], "shown": c["shown"]} for c in rules().cats],
+    by = lookup()
+    return JSONResponse({"jobs": [job_dict(r, by=by) for r in rows], "last_scan": last, "categories": [{"id": c["id"], "label": c["label"], "shown": c["shown"]} for c in rules().cats],
                          "new_from": last["id"] if len(scans) > 1 else None})
 
 
@@ -266,10 +271,10 @@ def coverage(_req: Request):
         boards = {r["company_id"]: dict(r) for r in con.execute("SELECT * FROM boards")}
         counts = {r[0]: r[1] for r in con.execute("SELECT company_id, COUNT(*) FROM jobs WHERE active=1 AND matched=1 GROUP BY company_id")}
     out, searches = [], general()["links"]
-    for c in COMPANIES:
+    for c in store.companies():
         b = boards.get(c["id"], {})
         first = next((s for s in c["sources"] if s["ats"] != "auto"), c["sources"][0])
-        out.append({"id": c["id"], "rank": c["rank"], "name": c["name"], "status": b.get("status") or "never", "message": b.get("message") or "",
+        out.append({"id": c["id"], "name": c["name"], "group": c["group"], "added": c["added"], "domain": c["domain"], "status": b.get("status") or "never", "message": b.get("message") or "",
                     "platform": b.get("platform") or PLATFORM[first["ats"]], "jobs": counts.get(c["id"], 0), "checked_at": b.get("checked_at"),
                     "user_url": b.get("user_url"), "links": links_for(c, b, searches), "skip": bool(b.get("skip"))})
     return JSONResponse({"companies": out})
@@ -277,7 +282,7 @@ def coverage(_req: Request):
 
 async def set_source(req: Request):
     cid = req.path_params["id"]
-    if cid not in BY_ID:
+    if cid not in lookup(removed=False):
         raise HTTPException(404, "No such company")
     url = str((await body(req)).get("url") or "").strip()
     if url:
@@ -294,7 +299,8 @@ async def set_skip(req: Request):
     """Leave companies out of scans, or put them back."""
     d = await body(req)
     ids = d.get("ids")
-    if not isinstance(ids, list) or not isinstance(d.get("skip"), bool) or not all(isinstance(i, int) and i in BY_ID for i in ids):
+    known = lookup(removed=False)
+    if not isinstance(ids, list) or not isinstance(d.get("skip"), bool) or not all(isinstance(i, int) and i in known for i in ids):
         raise HTTPException(400, "Expected company ids and skip: true or false")
     with store.db() as con:
         for i in dict.fromkeys(ids):
@@ -302,17 +308,69 @@ async def set_skip(req: Request):
     return JSONResponse({"ok": True})
 
 
+# ---------------------------------------------------------------- adding your own companies
+
+ADDED_LIMIT = 3000
+
+
+async def _checked(req: Request) -> list[dict]:
+    text = (await filter_body(req)).get("text")
+    rows, problem = C.parse(text if isinstance(text, str) else "")
+    if problem:
+        raise HTTPException(400, problem)
+    return C.check(rows, store.companies())
+
+
+async def companies_check(req: Request):
+    """What adding this list would do, row by row, before anything is added."""
+    rows = await _checked(req)
+    return JSONResponse({"rows": rows, "counts": {k: sum(r["status"] == k for r in rows) for k in ("new", "listed", "repeat", "problem")}})
+
+
+async def companies_add(req: Request):
+    """Add the new companies in the list. The list is checked again here, so only what the check allows goes in."""
+    rows = await _checked(req)
+    new = [r for r in rows if r["status"] == "new"]
+    if not new:
+        raise HTTPException(400, "There are no new companies in that list")
+    with store.db() as con:
+        have = len(store.added(con))
+        if have + len(new) > ADDED_LIMIT:
+            raise HTTPException(400, f"That would make {have + len(new):,} added companies. The limit is {ADDED_LIMIT:,}.")
+        store.add_companies(con, new)
+    return JSONResponse({"added": len(new), "skipped": len(rows) - len(new)})
+
+
+async def companies_remove(req: Request):
+    """Remove a company you added. Jobs you saved or applied to there stay; the rest stop showing."""
+    cid = (await body(req)).get("id")
+    with store.db() as con:
+        if type(cid) is not int or not con.execute("SELECT 1 FROM added_companies WHERE id=? AND removed=0", (cid,)).fetchone():
+            raise HTTPException(404, "Only companies you added can be removed")
+        con.execute("UPDATE added_companies SET removed=1 WHERE id=?", (cid,))
+        lists = store.pref(con, "scan_lists", [])
+        kept = [dict(x, companies=[i for i in x["companies"] if i != cid]) for x in lists]
+        store.set_pref(con, "scan_lists", [x for x in kept if x["companies"]])
+    return JSONResponse({"ok": True})
+
+
 # ---------------------------------------------------------------- backup of your marks and applications
 
-BACKUP_KIND, BACKUP_FIELDS = "f500-job-marks", ("company_id", "ext_key", "platform", "title", "url", "mark", "applied_on", "contacted", "interview", "active", "posted")
+BACKUP_KIND, OLD_KINDS, BACKUP_FIELDS = "pinpoint-backup", {"f500-job-marks"}, ("company_id", "ext_key", "platform", "title", "url", "mark", "applied_on", "contacted", "interview", "active", "posted")
 
 
 def marks_backup(_req: Request):
-    """Every job you saved, applied to or hid, with enough to bring it back into a fresh copy of the app."""
+    """Every job you saved, applied to or hid, and the companies you added, with enough to bring them back into a
+    fresh copy of the app."""
     with store.db() as con:
         rows = con.execute(f"SELECT {','.join(BACKUP_FIELDS)} FROM jobs WHERE mark<>'' ORDER BY company_id, id").fetchall()
-    return JSONResponse({"kind": BACKUP_KIND, "version": 1, "saved_at": store.now(),
-                         "jobs": [{**dict(r), "company": BY_ID.get(r["company_id"], {}).get("name"), "contacted": bool(r["contacted"]),
+        mine = store.added(con, removed=True)
+    by = {c["id"]: c for c in store.builtin() + mine}
+    used = {r["company_id"] for r in rows}
+    return JSONResponse({"kind": BACKUP_KIND, "version": 2, "saved_at": store.now(),
+                         "companies": [{"id": c["id"], "name": c["name"], "website": c["domain"], "careers_page": c["careers_page"] or "",
+                                        "group": c["group"], "removed": c["removed"]} for c in mine if not c["removed"] or c["id"] in used],
+                         "jobs": [{**dict(r), "company": by.get(r["company_id"], {}).get("name"), "contacted": bool(r["contacted"]),
                                    "interview": bool(r["interview"]), "active": bool(r["active"])} for r in rows]})
 
 
@@ -320,11 +378,31 @@ async def marks_restore(req: Request):
     """Put marks and applications from a backup back. A job already here keeps its scanned details and gets the
     backup's mark and answers; one that isn't is added from the backup."""
     d = await filter_body(req)  # same size cap as a settings file
-    if d.get("kind") != BACKUP_KIND or not isinstance(d.get("jobs"), list):
+    if (d.get("kind") != BACKUP_KIND and d.get("kind") not in OLD_KINDS) or not isinstance(d.get("jobs"), list):
         raise HTTPException(400, "That isn't a backup from the Applied tab")
+    # Companies you added get other ids in another copy of the app: match each by its website, adding it if missing
+    ids: dict[int, int] = {}
+    with store.db() as con:
+        here = {C.registrable(x["domain"]): x["id"] for x in store.companies(con, removed=True)}
+        for c in (d["companies"][:5000] if isinstance(d.get("companies"), list) else []):
+            if not isinstance(c, dict) or not isinstance(c.get("id"), int):
+                continue
+            row = C.check([{"line": 0, "name": str(c.get("name") or ""), "website": str(c.get("website") or ""),
+                            "careers_page": str(c.get("careers_page") or ""), "group": str(c.get("group") or "")}], [])[0]
+            if row["status"] == "problem":
+                continue
+            if row["domain"] not in here:
+                store.add_companies(con, [row])
+                here[row["domain"]] = con.execute("SELECT id FROM added_companies WHERE domain=?", (row["domain"],)).fetchone()[0]
+                if c.get("removed") is True:
+                    con.execute("UPDATE added_companies SET removed=1 WHERE id=?", (here[row["domain"]],))
+            ids[c["id"]] = here[row["domain"]]
+    known = lookup()
     good = []
     for j in d["jobs"][:20000]:
-        if not isinstance(j, dict) or j.get("company_id") not in BY_ID or not isinstance(j.get("ext_key"), str) or not j["ext_key"] \
+        if isinstance(j, dict) and isinstance(j.get("company_id"), int) and j["company_id"] >= store.ADDED_FROM:
+            j = {**j, "company_id": ids.get(j["company_id"], -1)}  # an added company not in the backup can't be matched
+        if not isinstance(j, dict) or j.get("company_id") not in known or not isinstance(j.get("ext_key"), str) or not j["ext_key"] \
                 or j.get("mark") not in MARKS - {""} or not isinstance(j.get("title"), str) or not str(j.get("url") or "").startswith("https://"):
             continue
         on = j.get("applied_on")
@@ -388,7 +466,7 @@ def run_if_due(now: datetime | None = None) -> bool:
         return False
     with store.db() as con:
         out = store.left_out(con)
-    return scanner.start([c for c in COMPANIES if c["id"] not in out], "auto")
+    return scanner.start([c for c in store.companies() if c["id"] not in out], "auto")
 
 
 async def ticker():
@@ -401,7 +479,7 @@ async def ticker():
 
 
 def version(_req: Request):
-    return JSONResponse({"app": "f500jobsearch", "version": __version__})
+    return JSONResponse({"app": "pinpoint", "version": __version__})
 
 
 def schedule_get(_req: Request):
@@ -439,7 +517,8 @@ async def lists_save(req: Request):
     ids, lid = d.get("companies"), d.get("id")
     if not name or len(name) > NAME_LIMIT:
         raise HTTPException(400, f"Give the list a name of up to {NAME_LIMIT} characters")
-    if not isinstance(ids, list) or not ids or not all(type(i) is int and i in BY_ID for i in ids):
+    known = lookup(removed=False)
+    if not isinstance(ids, list) or not ids or not all(type(i) is int and i in known for i in ids):
         raise HTTPException(400, "Pick at least one company")
     if lid is not None and not isinstance(lid, str):
         raise HTTPException(400, "Bad list id")
@@ -447,7 +526,7 @@ async def lists_save(req: Request):
         lists = store.pref(con, "scan_lists", [])
         if any(x["name"].lower() == name.lower() and x["id"] != lid for x in lists):
             raise HTTPException(400, f"There is already a list called “{name}”")
-        entry = {"id": lid, "name": name, "companies": sorted(set(ids), key=lambda i: BY_ID[i]["rank"])}
+        entry = {"id": lid, "name": name, "companies": sorted(set(ids), key=lambda i: known[i]["name"].lower())}
         if lid is None:
             if len(lists) >= LIST_LIMIT:
                 raise HTTPException(400, f"The limit is {LIST_LIMIT} lists")
@@ -476,26 +555,29 @@ def scan_status(_req: Request):
 
 async def scan_start(req: Request):
     d = await body(req)
-    scope = d.get("scope")
+    scope, cos = d.get("scope"), store.companies()
+    by = {c["id"]: c for c in cos}
     if scope == "all":
-        todo = COMPANIES
-    elif scope == "top100":
-        todo = COMPANIES[:100]
+        todo = cos
+    elif scope == "group" and isinstance(d.get("group"), str):
+        todo = [c for c in cos if c["group"] == d["group"]]
+        if not todo:
+            raise HTTPException(404, "No companies are in that group any more")
     elif scope == "unread":
         with store.db() as con:
             ok = {r[0] for r in con.execute("SELECT company_id FROM boards WHERE status IN ('ok','partial','manual')")}
-        todo = [c for c in COMPANIES if c["id"] not in ok]
+        todo = [c for c in cos if c["id"] not in ok]
     elif scope == "details":  # companies with jobs a filter change brought in, whose descriptions haven't been read
         with store.db() as con:
             want = {r[0] for r in con.execute("SELECT DISTINCT company_id FROM jobs WHERE active=1 AND matched=1 AND detailed=0")}
-        todo = [c for c in COMPANIES if c["id"] in want]
+        todo = [c for c in cos if c["id"] in want]
     elif scope == "one" and isinstance(d.get("id"), int):
-        todo = [BY_ID[d["id"]]] if d["id"] in BY_ID else []
+        todo = [by[d["id"]]] if d["id"] in by else []
     elif scope == "list" and isinstance(d.get("id"), str):
         found = next((x for x in scan_lists() if x["id"] == d["id"]), None)
         if not found:
             raise HTTPException(404, "That scan list no longer exists")
-        todo = [BY_ID[i] for i in sorted(found["companies"], key=lambda i: BY_ID[i]["rank"]) if i in BY_ID]
+        todo = [by[i] for i in found["companies"] if i in by]
     else:
         raise HTTPException(400, "Unknown scope")
     if scope != "one":  # scanning a single company is an explicit request, so it goes ahead either way
@@ -528,20 +610,22 @@ async def export(req: Request):
             f"SELECT * FROM jobs WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])}
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Company", "F500 rank", "Title", "Category", "Work mode", "Work mode evidence", "Office locations", "Pay", "Date posted", "First found by this app", "Mark", "Link"])
+    w.writerow(["Company", "Title", "Category", "Work mode", "Work mode evidence", "Office locations", "Pay", "Date posted", "First found by this app", "Mark", "Link"])
+    by = lookup()
     names = {"remote": "Remote", "hybrid": "Hybrid", "onsite": "On-site", "unknown": "Not stated"}
     for i in ids:
         if i not in rows:
             continue
-        d = job_dict(rows[i])
-        w.writerow([_cell(x) for x in (f"{d['employer']} ({d['company']})" if d["employer"] else d["company"], d["rank"], d["title"], "; ".join(rules().labels.get(k, k) for k in d["categories"]), names[d["mode"]],
+        d = job_dict(rows[i], by=by)
+        w.writerow([_cell(x) for x in (f"{d['employer']} ({d['company']})" if d["employer"] else d["company"], d["title"], "; ".join(rules().labels.get(k, k) for k in d["categories"]), names[d["mode"]],
                                        d["why"], "; ".join(d["locations"]), d["salary"], f"{d['posted']} or earlier" if d["posted_over"] else d["posted"], d["first_seen"][:10], d["mark"], d["url"])])
     return Response("﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8")
 
 
 # ---------------------------------------------------------------- search settings
 
-NAMES = {c["id"]: (c["name"], c["rank"]) for c in COMPANIES}
+def names() -> dict[int, str]:
+    return {i: c["name"] for i, c in lookup().items()}
 
 
 async def filter_body(req: Request) -> dict:
@@ -578,7 +662,7 @@ async def filters_save(req: Request):
 
 async def filters_preview(req: Request):
     d = await filter_body(req)
-    return JSONResponse(await run_in_threadpool(filters.preview, d.get("doc"), NAMES))
+    return JSONResponse(await run_in_threadpool(filters.preview, d.get("doc"), names()))
 
 
 async def filters_try(req: Request):
@@ -644,6 +728,8 @@ app = Starlette(routes=[
     Route("/api/jobs/{id:int}/application", application, methods=["POST"]),
     Route("/api/companies", coverage), Route("/api/companies/{id:int}/source", set_source, methods=["POST"]),
     Route("/api/companies/skip", set_skip, methods=["POST"]),
+    Route("/api/companies/check", companies_check, methods=["POST"]), Route("/api/companies/add", companies_add, methods=["POST"]),
+    Route("/api/companies/remove", companies_remove, methods=["POST"]),
     Route("/api/schedule", schedule_get), Route("/api/schedule", schedule_set, methods=["POST"]),
     Route("/api/lists", lists_get), Route("/api/lists", lists_save, methods=["POST"]), Route("/api/lists/delete", lists_delete, methods=["POST"]),
     Route("/api/marks/backup", marks_backup), Route("/api/marks/restore", marks_restore, methods=["POST"]),

@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>F500 Jobs</title>
+<title>pinpoint</title>
 <link rel="icon" href="/static/icon.svg">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header class="top">
-  <h1>F500 Jobs</h1>
+  <h1>pinpoint</h1>
   <nav class="tabs" aria-label="Views">
     <a href="#jobs" data-view="jobs" aria-current="page">Jobs</a>
     <a href="#applied" data-view="applied">Applied<span id="applied-n" class="tabnum"></span></a>
@@ -21,8 +21,7 @@
     <progress id="scan-bar" max="1" value="0" hidden></progress>
     <label class="sr" for="scope">What to scan</label>
     <select id="scope">
-      <option value="all">All 500 companies</option>
-      <option value="top100">Top 100 companies</option>
+      <option value="all">All companies</option>
       <option value="unread">Only ones not read yet</option>
     </select>
     <button type="button" id="scan-go" class="primary">Scan</button>
@@ -56,12 +55,12 @@
     <div class="bar">
       <p id="count" role="status"></p>
       <label class="inline"><span>Sort by</span><select id="sort">
-        <option value="new">Newest posting</option><option value="old">Oldest posting</option><option value="found">Most recently found</option><option value="rank">F500 rank</option><option value="company">Company name</option></select></label>
+        <option value="new">Newest posting</option><option value="old">Oldest posting</option><option value="found">Most recently found</option><option value="company">Company name</option></select></label>
       <button type="button" id="export">Export CSV</button>
     </div>
     <p id="gap" class="gap" hidden></p>
     <div class="results">
-      <div id="heads" class="line heads" hidden><span aria-hidden="true">Job, company and F500 rank</span><span aria-hidden="true">Work mode and office</span><button type="button" id="sort-date" class="sorter">Date posted<svg viewBox="0 0 10 14" aria-hidden="true"><path class="up" d="M5 1 9 6H1z"/><path class="down" d="M5 13 1 8h8z"/></svg></button><span></span></div>
+      <div id="heads" class="line heads" hidden><span aria-hidden="true">Job and company</span><span aria-hidden="true">Work mode and office</span><button type="button" id="sort-date" class="sorter">Date posted<svg viewBox="0 0 10 14" aria-hidden="true"><path class="up" d="M5 1 9 6H1z"/><path class="down" d="M5 13 1 8h8z"/></svg></button><span></span></div>
       <ol id="list" class="list"></ol>
     </div>
     <button type="button" id="more" hidden></button>
@@ -91,15 +90,16 @@
 <main id="view-companies" class="companies" hidden>
   <div class="bar">
     <div class="seg" id="c-filter" role="group" aria-label="Filter companies"></div>
+    <label class="inline"><span>Group</span><select id="c-group"><option value="">All groups</option></select></label>
     <label class="inline"><span>Find</span><input type="search" id="c-q" autocomplete="off" placeholder="Company"></label>
   </div>
   <div class="bulk">
-    <p class="hint">Untick a company to leave it out of scans. Its jobs are then hidden from the Jobs tab, except ones you saved or applied to.</p>
+    <p class="hint">Untick a company to leave it out of scans. Its jobs are then hidden from the Jobs tab, except ones you saved or applied to. To add companies, go to <a href="#settings/companies">Search settings</a>.</p>
     <div class="do-row" id="c-bulk"></div>
   </div>
   <p id="c-note" class="gap" hidden></p>
   <div class="scroll"><table>
-    <thead><tr><th class="pick">In scans</th><th class="n">Rank</th><th>Company</th><th>Last scan</th><th class="n">Jobs</th><th>Look yourself</th><th><span class="sr">Actions</span></th></tr></thead>
+    <thead><tr><th class="pick">In scans</th><th>Company</th><th>Group</th><th>Last scan</th><th class="n">Jobs</th><th>Look yourself</th><th><span class="sr">Actions</span></th></tr></thead>
     <tbody id="c-body"></tbody>
   </table></div>
 </main>
@@ -122,6 +122,11 @@
       <p class="lead">Which jobs the Jobs tab lists. Scans still read every posting, so switching shows the others straight away.</p>
       <div id="set-region" class="seg sched" role="group" aria-label="Where to look"></div>
       <p id="region-text" class="hint" role="status"></p>
+    </section>
+    <section aria-labelledby="h-companies">
+      <h2 id="h-companies">Companies</h2>
+      <p class="lead">Add any companies you want scanned. Changes here are saved straight away.</p>
+      <div id="set-companies"></div>
     </section>
     <section aria-labelledby="h-sched">
       <h2 id="h-sched">Scan schedule</h2>
@@ -194,7 +199,7 @@
       <li>Where to look: back to USA only. Search links: back to the defaults.</li>
     </ul>
     <label class="check"><input type="checkbox" id="reset-lists"><span>Also delete my scan lists<small>These can't be brought back.</small></span></label>
-    <p>Your jobs, applications, saved and hidden marks, and companies you left out of scans are not changed.</p>
+    <p>Your jobs, applications, saved and hidden marks, companies you added, and companies you left out of scans are not changed.</p>
     <p id="reset-err" class="err" role="alert"></p>
     <div class="row"><button type="button" id="reset-cancel">Cancel</button><button type="submit" id="reset-go" class="danger">Reset everything</button></div>
   </form>

@@ -210,3 +210,11 @@ button.text { border: 0; background: none; padding: 0; min-height: 0; color: var
 .clear-co { margin-left: 0.5rem; padding: 0 0.5rem; min-height: 0; line-height: 1.5; font-size: 1.15rem; font-weight: 600; vertical-align: 0.05em; border-radius: 999px; }
 .co-name { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 0.18em; }
 .co-name:hover { text-decoration-color: currentColor; }
+
+/* Adding companies */
+#imp-text { width: 100%; font: 0.95rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 0.6rem 0.7rem; margin: 0.6rem 0; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); color: inherit; resize: vertical; }
+details.ai { margin: 0.5rem 0 0.2rem; } details.ai summary { cursor: pointer; font-weight: 600; }
+.prompt { display: flex; gap: 0.8rem; align-items: flex-start; padding: 0.6rem 0.8rem; margin: 0.4rem 0; border: 1px solid var(--line); border-radius: 6px; background: var(--sheet); }
+.prompt p { margin: 0; flex: 1; }
+.imp-result { margin-top: 0.8rem; } .imp-result .scroll { max-height: 26rem; overflow-y: auto; margin: 0.5rem 0 0.7rem; }
+table.imp { min-width: 36rem; } td.grp { color: var(--soft); white-space: nowrap; }

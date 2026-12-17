@@ -52,7 +52,7 @@ def mk(handler):
 
 
 def co(i, *sources):
-    return {"id": i, "rank": i, "name": f"Co{i}", "domain": f"co{i}.com", "sources": list(sources)}
+    return {"id": i, "name": f"Co{i}", "domain": f"co{i}.com", "sources": list(sources)}
 
 
 def board(*jobs, detail="x"):
@@ -298,7 +298,7 @@ def test_preview_always_matches_what_saving_does(on):
                 spot.append(rnd.choice(words))
         c = rnd.choice(d["categories"])
         c[rnd.choice(["on", "catch_all"])] ^= rnd.random() < 0.3
-        p = filters.preview(d, {1: ("A", 1)})
+        p = filters.preview(d, {1: "A"})
         if p["errors"]:
             continue
         was, had = len(shown()), {x["id"]: x["categories"] for x in rows("SELECT id,categories FROM jobs WHERE active=1 AND matched=1")}
@@ -322,8 +322,8 @@ def test_preview_changes_nothing_and_counts_phrases(on):
     before = rows("SELECT * FROM jobs")
     d = D()
     cat(d, "grc")["title"].append("privacy")
-    p = filters.preview(d, {1: ("Acme", 7)})
-    assert p["added"]["sample"][0] == {"title": "Privacy Counsel", "company": "Acme", "rank": 7, "from": [], "to": ["Governance, risk and compliance"]}
+    p = filters.preview(d, {1: "Acme"})
+    assert p["added"]["sample"][0] == {"title": "Privacy Counsel", "company": "Acme", "from": [], "to": ["Governance, risk and compliance"]}
     assert p["phrases"]["grc.title"]["privacy"] == 1 and p["phrases"]["drop"]["security officer*"] == 2
     assert rows("SELECT * FROM jobs") == before
 
@@ -612,7 +612,7 @@ async def test_icims_page_count_is_trusted_over_page_size():
 
 # ---------------------------------------------------------------- HTTP API
 
-H = {"x-app": "f500"}
+H = {"x-app": "pinpoint"}
 
 
 @pytest.fixture
@@ -659,7 +659,7 @@ def test_api_try_and_scope(api):
 
 def test_api_applications(api):
     from datetime import date
-    cid = main.COMPANIES[0]["id"]
+    cid = store.companies()[0]["id"]
     with store.db() as con:
         store.upsert_job(con, cid, 1, {"ext_key": "k", "platform": "P", "title": "AppSec Engineer", "url": "https://x.com", "categories": ["appsec"],
                                        "work_mode": "remote", "work_mode_why": "", "locations": [], "countries": [], "raw_locations": []})
@@ -699,8 +699,8 @@ def test_scan_schedule(api, monkeypatch):
     assert api.post("/api/schedule", json={"hours": 4}).status_code == 403
     s = api.post("/api/schedule", json={"hours": 4}, headers=H).json()
     assert s["hours"] == 4 and s["last"] is None and s["next"]  # never scanned: due now
-    api.post("/api/companies/skip", json={"ids": [main.COMPANIES[0]["id"]], "skip": True}, headers=H)
-    assert main.run_if_due() and started == [(len(main.COMPANIES) - 1, "auto")]  # left-out companies stay out
+    api.post("/api/companies/skip", json={"ids": [store.companies()[0]["id"]], "skip": True}, headers=H)
+    assert main.run_if_due() and started == [(len(store.companies()) - 1, "auto")]  # left-out companies stay out
 
     with store.db() as con:
         con.execute("INSERT INTO scans(started,finished,scope) VALUES('2026-12-16T09:00:00Z','2026-12-16T10:00:00Z','all')")
@@ -759,8 +759,8 @@ def test_reset_all_settings(api):
     post("/api/filters", {"doc": d, "base_rev": s["rev"]})
     post("/api/schedule", {"hours": 12})
     post("/api/general", {"links": []})
-    post("/api/lists", {"name": "Mine", "companies": [main.COMPANIES[0]["id"]]})
-    post("/api/companies/skip", {"ids": [main.COMPANIES[1]["id"]], "skip": True})
+    post("/api/lists", {"name": "Mine", "companies": [store.companies()[0]["id"]]})
+    post("/api/companies/skip", {"ids": [store.companies()[1]["id"]], "skip": True})
     assert api.post("/api/settings/reset", json={"lists": False}).status_code == 403
     assert post("/api/settings/reset", {}).status_code == 400
 
@@ -779,7 +779,7 @@ def test_reset_all_settings(api):
 def test_backup_and_restore_applications(api, tmp_path, monkeypatch):
     """A backup taken from one copy of the app brings every application back into a fresh one, and repairs a damaged one."""
     row = {"platform": "Workday", "categories": ["appsec"], "work_mode": "remote", "work_mode_why": "", "locations": [], "countries": [], "raw_locations": []}
-    cid = main.COMPANIES[0]["id"]
+    cid = store.companies()[0]["id"]
     with store.db() as con:
         for k in "abc":
             store.upsert_job(con, cid, 1, {**row, "ext_key": k, "title": f"Job {k}", "url": f"https://x.com/{k}"})
@@ -788,7 +788,7 @@ def test_backup_and_restore_applications(api, tmp_path, monkeypatch):
     api.post(f"/api/jobs/{ids['Job a']}/application", json={"applied_on": "2026-11-02", "contacted": True}, headers=H)
     api.post(f"/api/jobs/{ids['Job b']}/mark", json={"mark": "saved"}, headers=H)
     backup = api.get("/api/marks/backup").json()
-    assert backup["kind"] == "f500-job-marks" and sorted(j["title"] for j in backup["jobs"]) == ["Job a", "Job b"]
+    assert backup["kind"] == main.BACKUP_KIND and sorted(j["title"] for j in backup["jobs"]) == ["Job a", "Job b"]
     mine = lambda: sorted((j["title"], j["mark"], j["applied_on"], j["contacted"], j["interview"]) for j in api.get("/api/jobs").json()["jobs"] if j["mark"])  # noqa: E731
     before = mine()
 
@@ -807,12 +807,12 @@ def test_backup_and_restore_applications(api, tmp_path, monkeypatch):
     assert (r["updated"], r["added"], mine()) == (0, 2, before)
 
     assert api.post("/api/marks/restore", json=backup).status_code == 403
-    for bad in ({"jobs": backup["jobs"]}, {"kind": "f500-job-marks", "jobs": "x"},
-                {"kind": "f500-job-marks", "jobs": [{**backup["jobs"][0], "url": "javascript:alert(1)"}]},
-                {"kind": "f500-job-marks", "jobs": [{**backup["jobs"][0], "company_id": 99999}]}):
+    for bad in ({"jobs": backup["jobs"]}, {"kind": main.BACKUP_KIND, "jobs": "x"},
+                {"kind": main.BACKUP_KIND, "jobs": [{**backup["jobs"][0], "url": "javascript:alert(1)"}]},
+                {"kind": main.BACKUP_KIND, "jobs": [{**backup["jobs"][0], "company_id": 99999}]}):
         assert api.post("/api/marks/restore", json=bad, headers=H).status_code == 400, bad
     odd = {**backup["jobs"][0], "ext_key": "z", "applied_on": "2026-02-30"}  # a bad date is dropped, the job still comes back
-    assert api.post("/api/marks/restore", json={"kind": "f500-job-marks", "jobs": [odd]}, headers=H).json()["added"] == 1
+    assert api.post("/api/marks/restore", json={"kind": "f500-job-marks", "jobs": [odd]}, headers=H).json()["added"] == 1  # made by F500 Jobs
 
 
 def test_subsidiary_shown_as_employer(api):
@@ -824,7 +824,7 @@ def test_subsidiary_shown_as_employer(api):
         store.upsert_job(con, 7, 1, {**row, "ext_key": "c", "url": "https://fa-essf-saasfaprod1.fa.ocs.oraclecloud.com/x/3"})
         store.upsert_job(con, 1, 1, {**row, "ext_key": "d", "url": "https://amazon.jobs/x/4"})
     got = sorted(((j["company"], j["employer"]) for j in api.get("/api/jobs").json()["jobs"]), key=lambda x: (x[0], x[1] or ""))
-    assert got == [(main.BY_ID[1]["name"], None), ("Berkshire Hathaway", None), ("Berkshire Hathaway", "BNSF Railway"), ("Berkshire Hathaway", "GEICO")]
+    assert got == [(main.lookup()[1]["name"], None), ("Berkshire Hathaway", None), ("Berkshire Hathaway", "BNSF Railway"), ("Berkshire Hathaway", "GEICO")]
     ids = [j["id"] for j in api.get("/api/jobs").json()["jobs"]]
     assert "GEICO (Berkshire Hathaway)" in api.post("/api/export", json={"ids": ids}, headers=H).text
 
@@ -833,7 +833,7 @@ def test_scan_lists(api, monkeypatch):
     started = []
     monkeypatch.setattr(main.scanner, "start", lambda todo, scope: started.append(([c["id"] for c in todo], scope)) or True)
     monkeypatch.setattr(main.scanner, "snapshot", lambda: {})
-    a, b, c = (main.COMPANIES[i]["id"] for i in (0, 1, 2))
+    a, b, c = (store.companies()[i]["id"] for i in (0, 1, 2))
     post = lambda path, j: api.post(path, json=j, headers=H)  # noqa: E731
     assert api.get("/api/lists").json() == {"lists": []}
     assert api.post("/api/lists", json={"name": "Banks", "companies": [a]}).status_code == 403
@@ -842,11 +842,11 @@ def test_scan_lists(api, monkeypatch):
         assert post("/api/lists", bad).status_code == 400, bad
     r = post("/api/lists", {"name": "  My   banks ", "companies": [c, a, a]}).json()
     lid = r["id"]
-    assert r["lists"] == [{"id": lid, "name": "My banks", "companies": [a, c]}]  # tidied, no repeats, in rank order
+    assert r["lists"] == [{"id": lid, "name": "My banks", "companies": [a, c]}]  # tidied, no repeats, in name order
     assert post("/api/lists", {"name": "my BANKS", "companies": [b]}).status_code == 400  # names are unique
     assert post("/api/lists", {"id": "nope", "name": "Other", "companies": [b]}).status_code == 404
     post("/api/lists", {"id": lid, "name": "My banks", "companies": [a, b, c]})
-    assert api.get("/api/lists").json()["lists"][0]["companies"] == [a, b, c]
+    assert api.get("/api/lists").json()["lists"][0]["companies"] == [a, c, b]  # Amazon, UnitedHealth Group, Walmart
 
     post("/api/companies/skip", {"ids": [b], "skip": True})
     post("/api/scan", {"scope": "list", "id": lid})
@@ -862,7 +862,7 @@ def test_scan_lists(api, monkeypatch):
 
 
 def test_api_left_out_companies(api, monkeypatch):
-    first, second = main.COMPANIES[0]["id"], main.COMPANIES[1]["id"]
+    first, second = store.companies()[0]["id"], store.companies()[1]["id"]
     with store.db() as con:
         for cid in (first, second):
             store.upsert_job(con, cid, 1, {"ext_key": f"k{cid}", "platform": "P", "title": "AppSec Engineer", "url": "https://x.com", "categories": ["appsec"],
@@ -881,12 +881,15 @@ def test_api_left_out_companies(api, monkeypatch):
     monkeypatch.setattr(main.scanner, "snapshot", lambda: {})
     api.post("/api/scan", json={"scope": "all"}, headers=H)
     api.post("/api/scan", json={"scope": "one", "id": first}, headers=H)
-    assert first not in started[0] and len(started[0]) == len(main.COMPANIES) - 1 and started[1] == [first]
-    api.post("/api/companies/skip", json={"ids": [c["id"] for c in main.COMPANIES[:100]], "skip": True}, headers=H)
-    assert "left out" in api.post("/api/scan", json={"scope": "top100"}, headers=H).json()["error"]
-    api.post("/api/companies/skip", json={"ids": [first], "skip": False}, headers=H)
-    api.post("/api/scan", json={"scope": "top100"}, headers=H)
-    assert started[2] == [first]
+    assert first not in started[0] and len(started[0]) == len(store.companies()) - 1 and started[1] == [first]
+    tech = [c["id"] for c in store.companies() if c["group"] == "Tech & security"]
+    api.post("/api/companies/skip", json={"ids": tech, "skip": True}, headers=H)
+    assert "left out" in api.post("/api/scan", json={"scope": "group", "group": "Tech & security"}, headers=H).json()["error"]
+    api.post("/api/companies/skip", json={"ids": tech[:1], "skip": False}, headers=H)
+    api.post("/api/scan", json={"scope": "group", "group": "Tech & security"}, headers=H)
+    assert started[2] == tech[:1]
+    assert api.post("/api/scan", json={"scope": "group", "group": "No such group"}, headers=H).status_code == 404
+    assert api.post("/api/scan", json={"scope": "top100"}, headers=H).status_code == 400  # ranks are gone
 
 
 # ---------------------------------------------------------------- posting dates
