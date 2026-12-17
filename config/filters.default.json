@@ -1,0 +1,80 @@
+{
+  "version": 2,
+  "search": {
+    "broad": {
+      "on": true,
+      "term": "security"
+    },
+    "depth": 200,
+    "terms": [
+      {"term": "vulnerability management", "on": true},
+      {"term": "application security", "on": true},
+      {"term": "product security", "on": true},
+      {"term": "penetration testing", "on": true},
+      {"term": "GRC", "on": true},
+      {"term": "cybersecurity", "on": true},
+      {"term": "information security", "on": true},
+      {"term": "technology risk", "on": true},
+      {"term": "DevSecOps", "on": true},
+      {"term": "red team", "on": true},
+      {"term": "FedRAMP", "on": true},
+      {"term": "IT audit", "on": true},
+      {"term": "IT controls", "on": true}
+    ]
+  },
+  "categories": [
+    {
+      "id": "vuln",
+      "label": "Vulnerability management",
+      "on": true,
+      "shown": true,
+      "catch_all": false,
+      "title": ["vulnerabilit*", "vuln", "exposure management", "attack surface", "patch management", "penetration test*", "pen test*", "pentest*", "red team*", "offensive security", "ethical hack*", "bug bounty", "security testing"],
+      "needs_context": [],
+      "description": ["vulnerability management", "vulnerability remediation", "vulnerability scanning", "qualys", "tenable", "rapid7", "cvss"]
+    },
+    {
+      "id": "appsec",
+      "label": "Application security",
+      "on": true,
+      "shown": true,
+      "catch_all": false,
+      "title": ["application security", "app security", "appsec", "app sec", "software security", "secure software", "secure sdlc", "secure development", "secure code", "code security", "devsecops", "dev sec ops", "security champion*", "api security", "software supply chain security", "web security", "mobile security", "security by design", "secure by design", "threat model*"],
+      "needs_context": [],
+      "description": ["application security", "secure sdlc", "secure software development", "sast", "dast", "software composition analysis", "owasp", "threat modeling", "devsecops"]
+    },
+    {
+      "id": "prodsec",
+      "label": "Product security",
+      "on": true,
+      "shown": true,
+      "catch_all": false,
+      "title": ["product security", "product cybersecurity", "product cyber security", "psirt", "sbom", "embedded security", "firmware security", "hardware security", "device security", "device cybersecurity", "vehicle cybersecurity", "vehicle security"],
+      "needs_context": [],
+      "description": ["product security incident response", "psirt", "sbom", "iso 21434", "iec 62443", "fda premarket cybersecurity", "embedded security"]
+    },
+    {
+      "id": "grc",
+      "label": "Governance, risk and compliance",
+      "on": true,
+      "shown": true,
+      "catch_all": false,
+      "title": ["grc", "governance risk and compliance", "governance risk compliance", "governance risk & compliance", "cyber risk", "cybersecurity risk", "cyber security risk", "information security risk", "security risk", "it risk", "technology risk", "tech risk", "security compliance", "it compliance", "technology compliance", "security governance", "it governance", "security assurance", "security audit*", "it audit*", "technology audit*", "security polic*", "iso 27001", "fedramp", "cmmc", "pci dss", "security controls", "it controls", "nist"],
+      "needs_context": ["governance", "risk", "compliance", "audit*", "controls", "third party risk", "third-party risk", "vendor risk", "assurance"],
+      "description": ["iso 27001", "nist csf", "nist 800-53", "fedramp", "soc 2", "pci dss", "grc tool", "governance, risk"]
+    },
+    {
+      "id": "other",
+      "label": "Other security",
+      "on": true,
+      "shown": false,
+      "catch_all": true,
+      "title": ["cybersecurity", "cyber security", "cyber", "information security", "infosec", "info sec", "it security", "network security", "cloud security", "data security", "security engineer*", "security architect*", "security analyst*", "security operations", "security researcher*", "security automation", "security software engineer*", "security developer*", "security consultant*", "security program manager*", "identity and access", "identity & access", "iam", "privileged access", "threat", "incident response", "soc analyst", "siem", "detection engineer*", "digital forensics", "dfir", "ciso", "biso", "enterprise security", "infrastructure security", "endpoint security", "platform security", "ai security", "ot security", "cryptograph*", "zero trust", "engineer security", "security technical program manager*", "security systems engineer*", "security data engineer*", "security infrastructure", "information system* security", "isso", "issm"],
+      "needs_context": [],
+      "description": []
+    }
+  ],
+  "context_words": ["cyber", "cybersecurity", "information security", "infosec", "information technology", "it", "technology", "security", "data protection", "ics", "ot"],
+  "drop": ["security guard*", "armed security", "unarmed", "loss prevention", "asset protection", "physical security", "facility security", "campus security", "hospital security", "event security", "patrol", "social security", "securities", "security dispatcher", "security driver", "executive protection", "food security", "food safety", "industrial security", "personnel security", "security supervisor", "security shift*", "security screener*", "tsa", "aviation security", "port security", "home security", "security sales", "security installer", "security technician*", "alarm", "threat assessment", "workplace violence", "process safety", "environmental compliance", "security officer*"],
+  "drop_unless": ["information security officer", "cyber*", "information system* security officer", "isso", "issm", "ciso", "biso", "network security", "it security", "application security", "information security", "product security"]
+}

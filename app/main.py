@@ -1,0 +1,658 @@
+"""Local web app. Binds to 127.0.0.1 only."""
+from __future__ import annotations
+
+import csv
+import io
+import asyncio
+import json
+import re
+import secrets
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from . import __version__, filters, store
+from .adapters import PLATFORM, language_copy, search_link
+from .classify import rules
+from .scan import scanner
+
+STATIC = Path(__file__).parent / "static"
+MARKS = {"", "saved", "applied", "hidden"}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; "
+       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+class Guard:
+    """Keeps other websites out of a localhost app: Host allow-list (DNS rebinding), and a custom
+    header plus same-origin check on anything that changes state (CSRF)."""
+
+    def __init__(self, app):
+        self.app = app
+        # 127.0.0.1/localhost always; more names (and a LAN address) only if config/settings.json lists them
+        self.allowed = {"127.0.0.1", "localhost", *(h.lower() for h in store.settings().get("allowed_hosts", []))}
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        h = {k.decode().lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        host = re.sub(r":\d+$", "", h.get("host", "")).lower()
+        bad = None
+        if host not in self.allowed:
+            bad = (421, "Open this app at http://127.0.0.1")
+        elif scope["method"] not in ("GET", "HEAD"):
+            origin = h.get("origin")
+            if h.get("x-app") != "f500" or (origin and urlsplit(origin).netloc != h.get("host")):
+                bad = (403, "Cross-site request refused")
+        if bad:
+            return await JSONResponse({"error": bad[1]}, bad[0])(scope, receive, send)
+
+        async def send_with_headers(msg):
+            if msg["type"] == "http.response.start":
+                msg["headers"] = [*msg.get("headers", []), (b"content-security-policy", CSP.encode()),
+                                  (b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"no-referrer"),
+                                  (b"cache-control", b"no-store")]
+            await send(msg)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+COMPANIES = store.companies()
+BY_ID = {c["id"]: c for c in COMPANIES}
+# A few companies are read through a subsidiary's own job site (Berkshire Hathaway through GEICO, for one). Those
+# sources carry a "brand", and a posting from that site is shown as that subsidiary, part of the parent company.
+BRANDS = {c["id"]: {urlsplit(s.get("base") or "https://" + s["host"]).hostname: s["brand"] for s in c["sources"] if s.get("brand") and (s.get("host") or s.get("base"))}
+          for c in COMPANIES}
+
+
+def employer(company_id: int, url: str) -> str | None:
+    b = BRANDS.get(company_id)
+    return b.get(urlsplit(url).hostname or "") if b else None
+
+
+def job_dict(r, full: bool = False) -> dict:
+    c = BY_ID.get(r["company_id"], {"name": "?", "rank": 0})
+    d = {"id": r["id"], "company": c["name"], "employer": employer(r["company_id"], r["url"]), "company_id": r["company_id"], "rank": c["rank"], "title": r["title"], "url": r["url"],
+         "platform": r["platform"], "categories": json.loads(r["categories"]), "mode": r["work_mode"], "why": r["work_mode_why"],
+         "locations": json.loads(r["locations"]), "countries": json.loads(r["countries"]), "posted": (r["posted"] or "")[:10] or None, "posted_over": (r["posted"] or "").endswith("~"), "salary": r["salary"],
+         "first_seen": r["first_seen"], "first_scan": r["first_scan"], "last_seen": r["last_seen"], "active": r["active"],
+         "detailed": r["detailed"], "mark": r["mark"],
+         "applied_on": r["applied_on"], "contacted": bool(r["contacted"]), "interview": bool(r["interview"])}
+    if full:
+        d["description"] = r["description"]
+    return d
+
+
+def jobs(_req: Request):
+    with store.db() as con:
+        # a company left out of scans isn't read any more, so its jobs would go stale: show only the ones marked
+        rows = con.execute("SELECT * FROM jobs WHERE active=1 AND matched=1 AND company_id NOT IN (SELECT company_id FROM boards WHERE skip=1)"
+                           " OR mark IN ('saved','applied')").fetchall()
+        scans = con.execute("SELECT * FROM scans WHERE finished IS NOT NULL AND scope<>'one' ORDER BY id DESC").fetchall()
+    last = dict(scans[0]) if scans else None
+    # "new" means first seen by the latest scan; on the very first scan everything is, so nothing is flagged
+    return JSONResponse({"jobs": [job_dict(r) for r in rows], "last_scan": last, "categories": [{"id": c["id"], "label": c["label"], "shown": c["shown"]} for c in rules().cats],
+                         "new_from": last["id"] if len(scans) > 1 else None})
+
+
+def search(req: Request):
+    """Ids of postings whose title or description holds every word."""
+    words = req.query_params.get("q", "").split()[:8]
+    if not words:
+        return JSONResponse({"ids": []})
+    esc = [w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for w in words]
+    where = " AND ".join("(title || ' ' || description) LIKE ? ESCAPE '\\'" for _ in esc)
+    with store.db() as con:
+        return JSONResponse({"ids": [r[0] for r in con.execute(f"SELECT id FROM jobs WHERE {where}", [f"%{w}%" for w in esc])]})
+
+
+def job(req: Request):
+    with store.db() as con:
+        r = con.execute("SELECT * FROM jobs WHERE id=?", (req.path_params["id"],)).fetchone()
+    if not r:
+        raise HTTPException(404, "No such job")
+    return JSONResponse(job_dict(r, True))
+
+
+async def body(req: Request) -> dict:
+    try:
+        d = await req.json()
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        raise HTTPException(400, "Expected a JSON object")
+    return d
+
+
+async def mark(req: Request):
+    value = (await body(req)).get("mark", "")
+    if value not in MARKS:
+        raise HTTPException(400, "Unknown mark")
+    with store.db() as con:
+        # the first time a job is marked applied, today becomes its application date. Unmarking keeps the date and
+        # answers, so marking it again by mistake loses nothing.
+        n = con.execute("UPDATE jobs SET mark=?, applied_on=CASE WHEN ?='applied' THEN COALESCE(applied_on, ?) ELSE applied_on END WHERE id=?",
+                        (value, value, date.today().isoformat(), req.path_params["id"])).rowcount
+        r = con.execute("SELECT applied_on FROM jobs WHERE id=?", (req.path_params["id"],)).fetchone()
+    if not n:
+        raise HTTPException(404, "No such job")
+    return JSONResponse({"ok": True, "applied_on": r["applied_on"]})
+
+
+async def application(req: Request):
+    """Change an application's date, or whether the company got in touch or offered an interview."""
+    d = await body(req)
+    f = {}
+    if "applied_on" in d:
+        v = d["applied_on"]
+        if v is not None:
+            try:
+                ok = isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) and date.fromisoformat(v)
+            except ValueError:
+                ok = False
+            if not ok:
+                raise HTTPException(400, "Use a date like 2026-12-16")
+        f["applied_on"] = v
+    for k in ("contacted", "interview"):
+        if k in d:
+            if not isinstance(d[k], bool):
+                raise HTTPException(400, f"{k} must be true or false")
+            f[k] = int(d[k])
+    if not f:
+        raise HTTPException(400, "Nothing to change")
+    with store.db() as con:
+        n = con.execute(f"UPDATE jobs SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), req.path_params["id"])).rowcount
+    if not n:
+        raise HTTPException(404, "No such job")
+    return JSONResponse({"ok": True})
+
+
+# ---------------------------------------------------------------- search links and where to look
+
+REGIONS = ("us", "world")  # USA only, or the whole world
+GENERAL = {"region": "us", "links": [{"label": "Vulnerability", "term": "vulnerability management"}, {"label": "AppSec", "term": "application security"},
+                     {"label": "GRC", "term": "governance risk compliance"}]}
+LINK_LIMIT, LABEL_LIMIT, TERM_LIMIT = 8, 20, 60
+
+
+def general() -> dict:
+    """Where to look for jobs, and the searches each company gets a link to on the Companies tab."""
+    with store.db() as con:
+        saved = store.pref(con, "general", {})
+    return {"region": saved["region"] if saved.get("region") in REGIONS else GENERAL["region"],
+            "links": saved["links"] if isinstance(saved.get("links"), list) else GENERAL["links"]}  # an older save also held an app name: ignored
+
+
+def general_get(_req: Request):
+    return JSONResponse({**general(), "defaults": GENERAL})
+
+
+async def general_set(req: Request):
+    d = await body(req)
+    tidy = lambda v: re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]+", " ", v)).strip() if isinstance(v, str) else None  # noqa: E731
+    now = general()
+    region, links = d.get("region", now["region"]), d.get("links", now["links"])
+    if region not in REGIONS:
+        raise HTTPException(400, "Choose USA only or the whole world")
+    if not isinstance(links, list) or len(links) > LINK_LIMIT:
+        raise HTTPException(400, f"Use up to {LINK_LIMIT} search links")
+    out, seen = [], set()
+    for x in links:
+        label, term = (tidy(x.get(k)) if isinstance(x, dict) else None for k in ("label", "term"))
+        if not label or len(label) > LABEL_LIMIT:
+            raise HTTPException(400, f"Give each link a short name, up to {LABEL_LIMIT} characters")
+        if not term or len(term) > TERM_LIMIT or len(re.findall(r"[^\W_]", term)) < 2 or re.search(r"[^\w\s&+#./'’-]", term):
+            raise HTTPException(400, f"“{(term or '')[:30]}”: use 2 to {TERM_LIMIT} letters, numbers, spaces and & + # . / - '")
+        if label.lower() in seen:
+            raise HTTPException(400, f"There are two links called “{label}”")
+        seen.add(label.lower())
+        out.append({"label": label, "term": term})
+    with store.db() as con:
+        store.set_pref(con, "general", {"region": region, "links": out})
+    return JSONResponse({**general(), "defaults": GENERAL})
+
+
+async def reset_all(req: Request):
+    """Put every setting on the Search settings tab back to how the app came. The search settings are saved as a new
+    version, so the one before can still be loaded from the history. Scan lists go only when asked for; the Companies
+    tab, jobs and their marks are never touched."""
+    d = await body(req)
+    if not isinstance(d.get("lists"), bool):
+        raise HTTPException(400, "Say whether to delete the scan lists too")
+    done = await run_in_threadpool(lambda: filters.save(filters.snapshot()["defaults"], rules().rev))
+    with store.db() as con:
+        store.set_pref(con, "scan_every_hours", 0)
+        con.execute("DELETE FROM prefs WHERE key='general'")
+        if d["lists"]:
+            con.execute("DELETE FROM prefs WHERE key='scan_lists'")
+    return JSONResponse({"ok": True, "added": done["added"], "removed": done["removed"], "rescan": done["rescan"]})
+
+
+def links_for(c: dict, b: dict, searches: list[dict] | None = None) -> list[dict]:
+    """Pre-filled searches on the company's own site, for checking by hand."""
+    searches = general()["links"] if searches is None else searches
+    src = json.loads(b["source"]) if b.get("source") else None
+    if not src or src.get("ats") in ("sitemap", "auto"):
+        src = next((s for s in c["sources"] if s["ats"] not in ("auto", "sitemap")), src)
+    out = []
+    if src and src.get("ats") not in ("sitemap", "auto"):
+        for x in searches:
+            label, term = x["label"], x["term"]
+            u = search_link(src, term)
+            if u and u not in [x["url"] for x in out]:
+                out.append({"label": label, "url": u})
+        if len(out) == 1:
+            out[0]["label"] = "Job board"
+    page = b.get("user_url") or b.get("careers_page") or next((s["url"] for s in c["sources"] if s.get("ats") == "auto" and s.get("url")), None)
+    if page and page.startswith("https://"):
+        out.append({"label": "Careers page", "url": page.replace("{q}", "")})
+    if not out:
+        q = quote(f'{c["name"]} careers' + (f' "{searches[0]["term"]}"' if searches else ""))
+        out.append({"label": "Web search", "url": f"https://www.google.com/search?q={q}"})
+    return out
+
+
+def coverage(_req: Request):
+    with store.db() as con:
+        boards = {r["company_id"]: dict(r) for r in con.execute("SELECT * FROM boards")}
+        counts = {r[0]: r[1] for r in con.execute("SELECT company_id, COUNT(*) FROM jobs WHERE active=1 AND matched=1 GROUP BY company_id")}
+    out, searches = [], general()["links"]
+    for c in COMPANIES:
+        b = boards.get(c["id"], {})
+        first = next((s for s in c["sources"] if s["ats"] != "auto"), c["sources"][0])
+        out.append({"id": c["id"], "rank": c["rank"], "name": c["name"], "status": b.get("status") or "never", "message": b.get("message") or "",
+                    "platform": b.get("platform") or PLATFORM[first["ats"]], "jobs": counts.get(c["id"], 0), "checked_at": b.get("checked_at"),
+                    "user_url": b.get("user_url"), "links": links_for(c, b, searches), "skip": bool(b.get("skip"))})
+    return JSONResponse({"companies": out})
+
+
+async def set_source(req: Request):
+    cid = req.path_params["id"]
+    if cid not in BY_ID:
+        raise HTTPException(404, "No such company")
+    url = str((await body(req)).get("url") or "").strip()
+    if url:
+        url = url if "://" in url else "https://" + url
+        p = urlsplit(url)
+        if p.scheme != "https" or not p.hostname or "." not in p.hostname or len(url) > 500:
+            raise HTTPException(400, "Enter the full https:// address of the careers page")
+    with store.db() as con:
+        store.save_board(con, cid, user_url=url or None, discovered=None, discovered_at=None, careers_page=None)
+    return JSONResponse({"ok": True})
+
+
+async def set_skip(req: Request):
+    """Leave companies out of scans, or put them back."""
+    d = await body(req)
+    ids = d.get("ids")
+    if not isinstance(ids, list) or not isinstance(d.get("skip"), bool) or not all(isinstance(i, int) and i in BY_ID for i in ids):
+        raise HTTPException(400, "Expected company ids and skip: true or false")
+    with store.db() as con:
+        for i in dict.fromkeys(ids):
+            store.save_board(con, i, skip=int(d["skip"]))
+    return JSONResponse({"ok": True})
+
+
+# ---------------------------------------------------------------- backup of your marks and applications
+
+BACKUP_KIND, BACKUP_FIELDS = "f500-job-marks", ("company_id", "ext_key", "platform", "title", "url", "mark", "applied_on", "contacted", "interview", "active", "posted")
+
+
+def marks_backup(_req: Request):
+    """Every job you saved, applied to or hid, with enough to bring it back into a fresh copy of the app."""
+    with store.db() as con:
+        rows = con.execute(f"SELECT {','.join(BACKUP_FIELDS)} FROM jobs WHERE mark<>'' ORDER BY company_id, id").fetchall()
+    return JSONResponse({"kind": BACKUP_KIND, "version": 1, "saved_at": store.now(),
+                         "jobs": [{**dict(r), "company": BY_ID.get(r["company_id"], {}).get("name"), "contacted": bool(r["contacted"]),
+                                   "interview": bool(r["interview"]), "active": bool(r["active"])} for r in rows]})
+
+
+async def marks_restore(req: Request):
+    """Put marks and applications from a backup back. A job already here keeps its scanned details and gets the
+    backup's mark and answers; one that isn't is added from the backup."""
+    d = await filter_body(req)  # same size cap as a settings file
+    if d.get("kind") != BACKUP_KIND or not isinstance(d.get("jobs"), list):
+        raise HTTPException(400, "That isn't a backup from the Applied tab")
+    good = []
+    for j in d["jobs"][:20000]:
+        if not isinstance(j, dict) or j.get("company_id") not in BY_ID or not isinstance(j.get("ext_key"), str) or not j["ext_key"] \
+                or j.get("mark") not in MARKS - {""} or not isinstance(j.get("title"), str) or not str(j.get("url") or "").startswith("https://"):
+            continue
+        on = j.get("applied_on")
+        try:
+            on = on if isinstance(on, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", on) and date.fromisoformat(on) else None
+        except ValueError:
+            on = None
+        good.append({"company_id": j["company_id"], "ext_key": j["ext_key"][:300], "platform": str(j.get("platform") or "")[:60], "title": j["title"][:300],
+                     "url": j["url"][:2000], "mark": j["mark"], "applied_on": on, "contacted": int(j.get("contacted") is True),
+                     "interview": int(j.get("interview") is True), "active": int(j.get("active") is True),
+                     "posted": j["posted"][:11] if isinstance(j.get("posted"), str) else None})
+    if not good:
+        raise HTTPException(400, "Nothing in that file could be restored")
+    added = updated = 0
+    t = store.now()
+    with store.db() as con:
+        for g in good:
+            n = con.execute("UPDATE jobs SET mark=?, applied_on=COALESCE(?, applied_on), contacted=?, interview=? WHERE company_id=? AND ext_key=?",
+                            (g["mark"], g["applied_on"], g["contacted"], g["interview"], g["company_id"], g["ext_key"])).rowcount
+            if n:
+                updated += 1
+                continue
+            con.execute("""INSERT INTO jobs(company_id,ext_key,platform,title,url,categories,work_mode,work_mode_why,locations,countries,raw_locations,
+                           posted,first_seen,last_seen,active,matched,mark,applied_on,contacted,interview)
+                           VALUES(?,?,?,?,?,'[]','unknown','','[]','[]','[]',?,?,?,?,0,?,?,?,?)""",
+                        (g["company_id"], g["ext_key"], g["platform"], g["title"], g["url"], g["posted"], t, t, g["active"], g["mark"], g["applied_on"], g["contacted"], g["interview"]))
+            added += 1
+    return JSONResponse({"ok": True, "updated": updated, "added": added, "skipped": len(d["jobs"]) - len(good)})
+
+
+# ---------------------------------------------------------------- scan schedule
+
+# hours between automatic scans; 0 means only when you press Scan. Nothing shorter than 4 hours: with many people
+# running this app, hourly scans of 500 career sites are how sites come to block it for everyone.
+EVERY = (0, 4, 8, 12, 24)
+
+
+def _utc(s: str) -> datetime:
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def schedule() -> dict:
+    """How often scans run by themselves, and when the next one is due. The clock starts when the last scan of many
+    companies ended, whoever started it, so a long scan is never followed straight away by another. Scans of a single
+    company or of one of your lists don't count, so they never push the full scan back."""
+    with store.db() as con:
+        hours = store.pref(con, "scan_every_hours", 0)
+        r = con.execute("SELECT finished FROM scans WHERE finished IS NOT NULL AND scope NOT IN ('one','details','list') ORDER BY finished DESC LIMIT 1").fetchone()
+    if hours not in EVERY:  # saved by an earlier version that offered "every hour"
+        hours = next((h for h in EVERY if h >= hours), EVERY[-1]) if isinstance(hours, int) and hours > 0 else 0
+    last = _utc(r[0]) if r else None
+    nxt = None if not hours else (last + timedelta(hours=hours) if last else datetime.now(timezone.utc))
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ") if d else None  # noqa: E731
+    return {"hours": hours, "choices": list(EVERY), "last": fmt(last), "next": fmt(nxt)}
+
+
+def run_if_due(now: datetime | None = None) -> bool:
+    """Start the scheduled scan of every company not left out, if it is due and nothing else is scanning."""
+    s = schedule()
+    if not s["next"] or scanner.running or _utc(s["next"]) > (now or datetime.now(timezone.utc)):
+        return False
+    with store.db() as con:
+        out = store.left_out(con)
+    return scanner.start([c for c in COMPANIES if c["id"] not in out], "auto")
+
+
+async def ticker():
+    while True:
+        try:
+            run_if_due()
+        except Exception as e:  # the schedule must never take the app down
+            print(f"Scheduled scan didn't start: {e}")
+        await asyncio.sleep(30)
+
+
+def version(_req: Request):
+    return JSONResponse({"app": "f500jobsearch", "version": __version__})
+
+
+def schedule_get(_req: Request):
+    return JSONResponse(schedule())
+
+
+async def schedule_set(req: Request):
+    hours = (await body(req)).get("hours")
+    if type(hours) is not int or hours not in EVERY:
+        raise HTTPException(400, f"Choose one of {', '.join(map(str, EVERY))} hours")
+    with store.db() as con:
+        store.set_pref(con, "scan_every_hours", hours)
+    return JSONResponse(schedule())
+
+
+# ---------------------------------------------------------------- scan lists
+
+LIST_LIMIT, NAME_LIMIT = 30, 60
+
+
+def scan_lists() -> list[dict]:
+    """Named groups of companies to scan together: [{id, name, companies: [company ids]}]."""
+    with store.db() as con:
+        return store.pref(con, "scan_lists", [])
+
+
+def lists_get(_req: Request):
+    return JSONResponse({"lists": scan_lists()})
+
+
+async def lists_save(req: Request):
+    """Create a list (no id) or replace one (its id)."""
+    d = await body(req)
+    name = re.sub(r"\s+", " ", str(d.get("name") or "")).strip()
+    ids, lid = d.get("companies"), d.get("id")
+    if not name or len(name) > NAME_LIMIT:
+        raise HTTPException(400, f"Give the list a name of up to {NAME_LIMIT} characters")
+    if not isinstance(ids, list) or not ids or not all(type(i) is int and i in BY_ID for i in ids):
+        raise HTTPException(400, "Pick at least one company")
+    if lid is not None and not isinstance(lid, str):
+        raise HTTPException(400, "Bad list id")
+    with store.db() as con:
+        lists = store.pref(con, "scan_lists", [])
+        if any(x["name"].lower() == name.lower() and x["id"] != lid for x in lists):
+            raise HTTPException(400, f"There is already a list called “{name}”")
+        entry = {"id": lid, "name": name, "companies": sorted(set(ids), key=lambda i: BY_ID[i]["rank"])}
+        if lid is None:
+            if len(lists) >= LIST_LIMIT:
+                raise HTTPException(400, f"The limit is {LIST_LIMIT} lists")
+            entry["id"] = secrets.token_hex(4)
+            lists.append(entry)
+        else:
+            at = next((n for n, x in enumerate(lists) if x["id"] == lid), None)
+            if at is None:
+                raise HTTPException(404, "That scan list no longer exists")
+            lists[at] = entry
+        store.set_pref(con, "scan_lists", lists)
+    return JSONResponse({"lists": lists, "id": entry["id"]})
+
+
+async def lists_delete(req: Request):
+    lid = (await body(req)).get("id")
+    with store.db() as con:
+        lists = store.pref(con, "scan_lists", [])
+        store.set_pref(con, "scan_lists", [x for x in lists if x["id"] != lid])
+    return JSONResponse({"lists": scan_lists()})
+
+
+def scan_status(_req: Request):
+    return JSONResponse(scanner.snapshot())
+
+
+async def scan_start(req: Request):
+    d = await body(req)
+    scope = d.get("scope")
+    if scope == "all":
+        todo = COMPANIES
+    elif scope == "top100":
+        todo = COMPANIES[:100]
+    elif scope == "unread":
+        with store.db() as con:
+            ok = {r[0] for r in con.execute("SELECT company_id FROM boards WHERE status IN ('ok','partial','manual')")}
+        todo = [c for c in COMPANIES if c["id"] not in ok]
+    elif scope == "details":  # companies with jobs a filter change brought in, whose descriptions haven't been read
+        with store.db() as con:
+            want = {r[0] for r in con.execute("SELECT DISTINCT company_id FROM jobs WHERE active=1 AND matched=1 AND detailed=0")}
+        todo = [c for c in COMPANIES if c["id"] in want]
+    elif scope == "one" and isinstance(d.get("id"), int):
+        todo = [BY_ID[d["id"]]] if d["id"] in BY_ID else []
+    elif scope == "list" and isinstance(d.get("id"), str):
+        found = next((x for x in scan_lists() if x["id"] == d["id"]), None)
+        if not found:
+            raise HTTPException(404, "That scan list no longer exists")
+        todo = [BY_ID[i] for i in sorted(found["companies"], key=lambda i: BY_ID[i]["rank"]) if i in BY_ID]
+    else:
+        raise HTTPException(400, "Unknown scope")
+    if scope != "one":  # scanning a single company is an explicit request, so it goes ahead either way
+        with store.db() as con:
+            out = store.left_out(con)
+        if todo and all(c["id"] in out for c in todo):
+            raise HTTPException(400, "Every company in that choice is left out of scans. Tick some on the Companies tab.")
+        todo = [c for c in todo if c["id"] not in out]
+    if not todo:
+        raise HTTPException(400, "Nothing to scan")
+    if not scanner.start(todo, scope):
+        raise HTTPException(409, "A scan is already running")
+    return JSONResponse(scanner.snapshot())
+
+
+async def scan_stop(_req: Request):
+    scanner.stop()
+    return JSONResponse({"ok": True})
+
+
+def _cell(v) -> str:
+    s = "" if v is None else str(v)
+    return "'" + s if s[:1] in "=+-@\t\r" and s else s  # no formula execution when opened in a spreadsheet
+
+
+async def export(req: Request):
+    ids = [int(x) for x in (await body(req)).get("ids", []) if isinstance(x, int)][:20000]
+    with store.db() as con:
+        rows = {r["id"]: r for i in range(0, len(ids), 500) for r in con.execute(
+            f"SELECT * FROM jobs WHERE id IN ({','.join('?' * len(ids[i:i + 500]))})", ids[i:i + 500])}
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["Company", "F500 rank", "Title", "Category", "Work mode", "Work mode evidence", "Office locations", "Pay", "Date posted", "First found by this app", "Mark", "Link"])
+    names = {"remote": "Remote", "hybrid": "Hybrid", "onsite": "On-site", "unknown": "Not stated"}
+    for i in ids:
+        if i not in rows:
+            continue
+        d = job_dict(rows[i])
+        w.writerow([_cell(x) for x in (f"{d['employer']} ({d['company']})" if d["employer"] else d["company"], d["rank"], d["title"], "; ".join(rules().labels.get(k, k) for k in d["categories"]), names[d["mode"]],
+                                       d["why"], "; ".join(d["locations"]), d["salary"], f"{d['posted']} or earlier" if d["posted_over"] else d["posted"], d["first_seen"][:10], d["mark"], d["url"])])
+    return Response("﻿" + buf.getvalue(), media_type="text/csv; charset=utf-8")
+
+
+# ---------------------------------------------------------------- search settings
+
+NAMES = {c["id"]: (c["name"], c["rank"]) for c in COMPANIES}
+
+
+async def filter_body(req: Request) -> dict:
+    raw = bytearray()
+    async for chunk in req.stream():
+        raw += chunk
+        if len(raw) > 512 * 1024:
+            raise HTTPException(413, "That is too large to be a filter file")
+    try:
+        d = json.loads(bytes(raw))
+    except (ValueError, RecursionError):
+        d = None
+    if not isinstance(d, dict):
+        raise HTTPException(400, "Expected a JSON object")
+    return d
+
+
+def filters_get(_req: Request):
+    return JSONResponse({**filters.snapshot(), "scanning": scanner.running})
+
+
+async def filters_save(req: Request):
+    d = await filter_body(req)
+    if not isinstance(d.get("base_rev"), int):
+        raise HTTPException(400, "Missing base_rev")
+    try:
+        done = await run_in_threadpool(filters.save, d.get("doc"), d["base_rev"])
+    except filters.Invalid as e:
+        return JSONResponse({"error": str(e), "errors": e.errors}, 422)
+    except filters.Conflict:
+        return JSONResponse({"error": "These settings were saved in another tab after you started editing."}, 409)
+    return JSONResponse({**done, **await run_in_threadpool(filters.snapshot), "scanning": scanner.running})
+
+
+async def filters_preview(req: Request):
+    d = await filter_body(req)
+    return JSONResponse(await run_in_threadpool(filters.preview, d.get("doc"), NAMES))
+
+
+async def filters_try(req: Request):
+    """Explain one title under an unsaved document."""
+    d = await filter_body(req)
+    doc, errs = filters.validate(d.get("doc"))
+    if errs:
+        return JSONResponse({"errors": errs})
+    return JSONResponse({"errors": [], **filters.Rules(doc).explain(str(d.get("title") or "")[:300])})
+
+
+async def filters_dropped(req: Request):
+    d = await filter_body(req)
+    return JSONResponse(await run_in_threadpool(filters.dropped, d.get("doc"), str(d.get("q") or "")[:100]))
+
+
+async def filters_file(req: Request):
+    """Check a backup file and hand back a document to review. Saves nothing."""
+    try:
+        return JSONResponse({"doc": filters.parse_file(await filter_body(req))})
+    except filters.Invalid as e:
+        return JSONResponse({"error": str(e), "errors": e.errors}, 422)
+
+
+def filters_version(req: Request):
+    try:
+        doc = filters.old_version(req.path_params["rev"])
+    except (ValueError, filters.Invalid):
+        raise HTTPException(422, "That version can't be read any more") from None
+    if not doc:
+        raise HTTPException(404, "That version is no longer kept")
+    return JSONResponse({"doc": doc})
+
+
+async def index(_req: Request):
+    return Response((STATIC / "index.html").read_bytes(), media_type="text/html; charset=utf-8")
+
+
+async def on_error(_req, exc):
+    return JSONResponse({"error": exc.detail}, exc.status_code)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    store.init()
+    with store.db() as con:  # a scan cut off by quitting the app
+        con.execute("UPDATE scans SET finished=started WHERE finished IS NULL")
+        store.fold_copies(con, language_copy)  # once: one copy per posting, not one per language
+    filters.activate()
+    tick = asyncio.create_task(ticker())
+    yield
+    tick.cancel()
+    scanner.stop()
+    if scanner.task:
+        try:
+            await scanner.task
+        except BaseException:
+            pass
+
+
+app = Starlette(routes=[
+    Route("/", index), Route("/api/jobs", jobs), Route("/api/search", search), Route("/api/jobs/{id:int}", job), Route("/api/jobs/{id:int}/mark", mark, methods=["POST"]),
+    Route("/api/jobs/{id:int}/application", application, methods=["POST"]),
+    Route("/api/companies", coverage), Route("/api/companies/{id:int}/source", set_source, methods=["POST"]),
+    Route("/api/companies/skip", set_skip, methods=["POST"]),
+    Route("/api/schedule", schedule_get), Route("/api/schedule", schedule_set, methods=["POST"]),
+    Route("/api/lists", lists_get), Route("/api/lists", lists_save, methods=["POST"]), Route("/api/lists/delete", lists_delete, methods=["POST"]),
+    Route("/api/marks/backup", marks_backup), Route("/api/marks/restore", marks_restore, methods=["POST"]),
+    Route("/api/version", version),
+    Route("/api/general", general_get), Route("/api/general", general_set, methods=["POST"]), Route("/api/settings/reset", reset_all, methods=["POST"]),
+    Route("/api/scan", scan_status), Route("/api/scan", scan_start, methods=["POST"]), Route("/api/scan/stop", scan_stop, methods=["POST"]),
+    Route("/api/filters", filters_get), Route("/api/filters", filters_save, methods=["POST"]),
+    Route("/api/filters/preview", filters_preview, methods=["POST"]), Route("/api/filters/try", filters_try, methods=["POST"]),
+    Route("/api/filters/dropped", filters_dropped, methods=["POST"]), Route("/api/filters/file", filters_file, methods=["POST"]),
+    Route("/api/filters/version/{rev:int}", filters_version),
+    Route("/api/export", export, methods=["POST"]), Mount("/static", StaticFiles(directory=STATIC)),
+], middleware=[Middleware(Guard)], lifespan=lifespan, exception_handlers={HTTPException: on_error})

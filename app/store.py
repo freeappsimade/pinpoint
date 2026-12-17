@@ -1,0 +1,176 @@
+"""SQLite storage. One file: data/jobs.db."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DB = ROOT / "data" / "jobs.db"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL, ext_key TEXT NOT NULL, platform TEXT NOT NULL,
+  title TEXT NOT NULL, url TEXT NOT NULL, categories TEXT NOT NULL, work_mode TEXT NOT NULL, work_mode_why TEXT NOT NULL,
+  locations TEXT NOT NULL, countries TEXT NOT NULL, raw_locations TEXT NOT NULL, hint TEXT, posted TEXT, salary TEXT,
+  description TEXT NOT NULL DEFAULT '', detailed INTEGER NOT NULL DEFAULT 0,
+  first_seen TEXT NOT NULL, first_scan INTEGER, last_seen TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+  mark TEXT NOT NULL DEFAULT '', UNIQUE(company_id, ext_key));
+CREATE INDEX IF NOT EXISTS jobs_active ON jobs(active);
+CREATE TABLE IF NOT EXISTS boards (
+  company_id INTEGER PRIMARY KEY, status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', platform TEXT, source TEXT,
+  checked_at TEXT, discovered TEXT, discovered_at TEXT, careers_page TEXT, user_url TEXT);
+CREATE TABLE IF NOT EXISTS filter_revs (
+  rev INTEGER PRIMARY KEY AUTOINCREMENT, saved_at TEXT NOT NULL, doc TEXT NOT NULL, summary TEXT NOT NULL, origin TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS term_hits (
+  company_id INTEGER NOT NULL, term TEXT NOT NULL, kept INTEGER NOT NULL DEFAULT 0, only_this INTEGER NOT NULL DEFAULT 0,
+  covered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(company_id, term));
+CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS scans (
+  id INTEGER PRIMARY KEY, started TEXT NOT NULL, finished TEXT, companies INTEGER, read_ok INTEGER, new_jobs INTEGER,
+  scope TEXT);
+"""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@contextmanager
+def db():
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB, timeout=20)
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=NORMAL")
+        with con:
+            yield con
+    finally:
+        con.close()
+
+
+# Columns added since the first version. matched=0 is a posting the filters currently drop: it is kept so that a
+# filter change can bring it back at once. stamp says which filters a posting was last sorted under. skip=1 is a company
+# the user left out of scans. applied_on, contacted and interview track an application (date, and 1/0 for yes/no).
+ADDED = {"jobs": {"matched": "INTEGER NOT NULL DEFAULT 1", "stamp": "TEXT NOT NULL DEFAULT ''", "applied_on": "TEXT",
+                  "contacted": "INTEGER NOT NULL DEFAULT 0", "interview": "INTEGER NOT NULL DEFAULT 0"}, "boards": {"plan": "TEXT", "skip": "INTEGER NOT NULL DEFAULT 0"}}
+
+
+def init() -> None:
+    with db() as con:
+        con.executescript(SCHEMA)
+        for table, cols in ADDED.items():
+            have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+            for name, kind in cols.items():
+                if name not in have:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        con.execute("CREATE INDEX IF NOT EXISTS jobs_shown ON jobs(active, matched)")
+    f = ROOT / "config" / "settings.json"
+    if not f.exists():
+        try:
+            f.write_text(json.dumps(SETTINGS, indent=2) + "\n", "utf-8")
+        except OSError:
+            pass  # read-only folder: the built-in values still apply
+
+
+def companies() -> list[dict]:
+    return json.loads((ROOT / "config" / "companies.json").read_text("utf-8"))
+
+
+SETTINGS = {"port": 8765, "companies_at_once": 24, "seconds_between_requests_per_site": 0.6, "respect_robots": True, "details_per_company": 40}
+
+
+def settings() -> dict:
+    base = dict(SETTINGS)
+    f = ROOT / "config" / "settings.json"
+    if f.exists():
+        base.update(json.loads(f.read_text("utf-8")))
+    return base
+
+
+def pref(con, key: str, default=None):
+    r = con.execute("SELECT value FROM prefs WHERE key=?", (key,)).fetchone()
+    return json.loads(r[0]) if r else default
+
+
+def set_pref(con, key: str, value) -> None:
+    con.execute("INSERT INTO prefs(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+
+
+def left_out(con) -> set[int]:
+    """Companies the user chose to leave out of scans."""
+    return {r[0] for r in con.execute("SELECT company_id FROM boards WHERE skip=1")}
+
+
+def board(con, company_id: int) -> dict:
+    r = con.execute("SELECT * FROM boards WHERE company_id=?", (company_id,)).fetchone()
+    return dict(r) if r else {}
+
+
+def save_board(con, company_id: int, **f) -> None:
+    con.execute("INSERT OR IGNORE INTO boards(company_id,status) VALUES(?, 'never')", (company_id,))
+    con.execute(f"UPDATE boards SET {','.join(k + '=?' for k in f)} WHERE company_id=?", (*f.values(), company_id))
+
+
+MARK_RANK = {"applied": 3, "saved": 2, "hidden": 1, "": 0}
+
+
+def fold_copies(con, copy) -> int:
+    """Once: postings read from site maps were stored once per language. Keep one of each (the copy
+    the site-map reader now keeps), carry over the user's marks, and remove the others.
+    `copy(url) -> (key, rank)`. Returns how many copies were removed."""
+    if pref(con, "copies_folded"):
+        return 0
+    groups: dict = {}
+    for r in con.execute("SELECT id, company_id, ext_key, mark, applied_on, contacted, interview, active, last_seen "
+                         "FROM jobs WHERE ext_key LIKE 'sitemap:%'"):
+        key, rank = copy(r["ext_key"][8:])
+        groups.setdefault((r["company_id"], key), []).append((rank, r["ext_key"], dict(r)))
+    gone = 0
+    for rows in groups.values():
+        if len(rows) < 2:
+            continue
+        rows.sort(key=lambda x: x[:2])
+        all_ = [x[2] for x in rows]
+        keep, rest = all_[0], all_[1:]
+        top = max(all_, key=lambda r: MARK_RANK.get(r["mark"], 0))  # applied beats saved beats hidden
+        con.execute("UPDATE jobs SET mark=?, applied_on=?, contacted=?, interview=?, active=?, last_seen=? WHERE id=?",
+                    (top["mark"], top["applied_on"] or keep["applied_on"], max(r["contacted"] for r in all_),
+                     max(r["interview"] for r in all_), max(r["active"] for r in all_), max(r["last_seen"] for r in all_), keep["id"]))
+        con.executemany("DELETE FROM jobs WHERE id=?", [(r["id"],) for r in rest])
+        gone += len(rest)
+    set_pref(con, "copies_folded", 1)
+    return gone
+
+
+def known(con, company_id: int) -> dict[str, dict]:
+    return {r["ext_key"]: dict(r) for r in con.execute("SELECT * FROM jobs WHERE company_id=?", (company_id,))}
+
+
+def upsert_job(con, company_id: int, scan_id: int | None, row: dict) -> bool:
+    """Insert or refresh one job. Returns True when it was not known before."""
+    t = now()
+    cur = con.execute("SELECT id FROM jobs WHERE company_id=? AND ext_key=?", (company_id, row["ext_key"])).fetchone()
+    f = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (list, tuple)) else v) for k, v in row.items()}
+    if cur:
+        con.execute(f"UPDATE jobs SET {','.join(k + '=?' for k in f)}, last_seen=?, active=1 WHERE id=?", (*f.values(), t, cur["id"]))
+        return False
+    f.update(company_id=company_id, first_seen=t, last_seen=t, first_scan=scan_id)
+    con.execute(f"INSERT INTO jobs({','.join(f)}) VALUES({','.join('?' * len(f))})", tuple(f.values()))
+    return True
+
+
+def upsert_dropped(con, company_id: int, scan_id: int | None, stamp: str, rows: list[tuple]) -> None:
+    """Remember postings the filters dropped: (ext_key, platform, title, url, raw_locations, hint, posted). One that was
+    read in full earlier keeps its description, in case it is wanted again."""
+    t = now()
+    con.executemany(
+        """INSERT INTO jobs(company_id,ext_key,platform,title,url,raw_locations,hint,posted,categories,work_mode,work_mode_why,locations,countries,
+                            first_seen,last_seen,first_scan,matched,stamp)
+           VALUES(?,?,?,?,?,?,?,?,'[]','unknown','','[]','[]',?,?,?,0,?)
+           ON CONFLICT(company_id,ext_key) DO UPDATE SET title=excluded.title, url=excluded.url, last_seen=excluded.last_seen,
+             categories='[]', active=1, matched=0, stamp=excluded.stamp""",
+        [(company_id, k, p, title, url, json.dumps(locs, ensure_ascii=False), hint, posted, t, t, scan_id, stamp) for k, p, title, url, locs, hint, posted in rows])

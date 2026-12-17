@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>F500 Jobs</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>F500 Jobs</h1>
+  <nav class="tabs" aria-label="Views">
+    <a href="#jobs" data-view="jobs" aria-current="page">Jobs</a>
+    <a href="#applied" data-view="applied">Applied<span id="applied-n" class="tabnum"></span></a>
+    <a href="#companies" data-view="companies">Companies</a>
+    <a href="#settings" data-view="settings">Search settings<span id="set-dot" hidden> (unsaved)</span></a>
+  </nav>
+  <div class="scan">
+    <p id="scan-text" role="status"></p>
+    <progress id="scan-bar" max="1" value="0" hidden></progress>
+    <label class="sr" for="scope">What to scan</label>
+    <select id="scope">
+      <option value="all">All 500 companies</option>
+      <option value="top100">Top 100 companies</option>
+      <option value="unread">Only ones not read yet</option>
+    </select>
+    <button type="button" id="scan-go" class="primary">Scan</button>
+    <button type="button" id="scan-stop" hidden>Stop</button>
+  </div>
+</header>
+
+<main id="view-jobs" class="jobs">
+  <aside class="rail" aria-label="Filters">
+    <details id="filters" open>
+      <summary>Filters</summary>
+      <form id="f">
+        <label class="field"><span>Title, company or description</span><input type="search" name="q" autocomplete="off"></label>
+        <fieldset id="f-mode"><legend>Where you work</legend></fieldset>
+        <fieldset id="f-cat"><legend>Type of work</legend></fieldset>
+        <a href="#settings" class="aside-link">Change what gets searched and kept</a>
+        <label class="field"><span>Office in</span><input type="search" name="place" placeholder="City or state" autocomplete="off"></label>
+        <label class="field"><span>Country</span><select name="country"></select></label>
+        <p class="hint under" id="region-note" hidden>Showing jobs in the USA, and jobs that don't say where they are. <a href="#settings">Change to the whole world</a></p>
+        <label class="field"><span>Date posted</span><select name="age">
+          <option value="">Any time</option><option value="7">Past 7 days</option><option value="14">Past 14 days</option><option value="30">Past 30 days</option></select></label>
+        <p class="hint under" id="age-note" hidden>Jobs with no posting date count from the day this app first found them.</p>
+        <label class="field"><span>Show</span><select name="mark">
+          <option value="">Everything except hidden</option><option value="open">Not hidden or applied</option><option value="saved">Saved</option><option value="applied">Applied</option><option value="hidden">Hidden</option></select></label>
+        <label class="check"><input type="checkbox" name="fresh"><span>New in the last scan only</span></label>
+        <button type="button" id="reset">Reset filters</button>
+      </form>
+    </details>
+  </aside>
+  <section aria-label="Results">
+    <div class="bar">
+      <p id="count" role="status"></p>
+      <label class="inline"><span>Sort by</span><select id="sort">
+        <option value="new">Newest posting</option><option value="old">Oldest posting</option><option value="found">Most recently found</option><option value="rank">F500 rank</option><option value="company">Company name</option></select></label>
+      <button type="button" id="export">Export CSV</button>
+    </div>
+    <p id="gap" class="gap" hidden></p>
+    <div class="results">
+      <div id="heads" class="line heads" hidden><span aria-hidden="true">Job, company and F500 rank</span><span aria-hidden="true">Work mode and office</span><button type="button" id="sort-date" class="sorter">Date posted<svg viewBox="0 0 10 14" aria-hidden="true"><path class="up" d="M5 1 9 6H1z"/><path class="down" d="M5 13 1 8h8z"/></svg></button><span></span></div>
+      <ol id="list" class="list"></ol>
+    </div>
+    <button type="button" id="more" hidden></button>
+    <div id="empty" class="empty" hidden></div>
+  </section>
+</main>
+
+<main id="view-applied" class="applied" hidden>
+  <div class="bar">
+    <p id="a-count" role="status"></p>
+    <button type="button" id="a-backup">Download a backup</button>
+    <button type="button" id="a-restore">Restore from a backup</button>
+    <input type="file" id="a-file" accept=".json,application/json" class="sr" tabindex="-1" aria-hidden="true">
+  </div>
+  <p class="hint a-note">Your applications are saved in this app's data folder. Before updating the app, download a backup: it covers everything you've applied to, saved or hidden.</p>
+  <div class="scroll" id="a-table"><table>
+    <thead><tr><th>Job</th><th>Date applied</th><th>Contacted by company</th><th>Interview</th></tr></thead>
+    <tbody id="a-body"></tbody>
+  </table></div>
+  <div id="a-empty" class="empty" hidden>
+    <h2>No applications yet</h2>
+    <p>On the Jobs tab, open a job and press “Mark as applied”. It shows up here with today's date, which you can change.</p>
+    <a href="#jobs" class="go">Go to jobs</a>
+  </div>
+</main>
+
+<main id="view-companies" class="companies" hidden>
+  <div class="bar">
+    <div class="seg" id="c-filter" role="group" aria-label="Filter companies"></div>
+    <label class="inline"><span>Find</span><input type="search" id="c-q" autocomplete="off" placeholder="Company"></label>
+  </div>
+  <div class="bulk">
+    <p class="hint">Untick a company to leave it out of scans. Its jobs are then hidden from the Jobs tab, except ones you saved or applied to.</p>
+    <div class="do-row" id="c-bulk"></div>
+  </div>
+  <p id="c-note" class="gap" hidden></p>
+  <div class="scroll"><table>
+    <thead><tr><th class="pick">In scans</th><th class="n">Rank</th><th>Company</th><th>Last scan</th><th class="n">Jobs</th><th>Look yourself</th><th><span class="sr">Actions</span></th></tr></thead>
+    <tbody id="c-body"></tbody>
+  </table></div>
+</main>
+
+<main id="view-settings" class="settings" hidden>
+  <div class="edit">
+    <p id="set-notice" class="gap" hidden></p>
+    <section class="how" aria-labelledby="h-how">
+      <h2 id="h-how">How a scan picks your jobs</h2>
+      <ol class="steps">
+        <li><b>Search.</b> Each search term is typed into every company's own job search, the way you would type it.</li>
+        <li><b>Keep.</b> A result is kept when its title has a phrase from one of your types of work<span id="ex-keep"></span>.</li>
+        <li><b>Throw out.</b> A kept title is dropped again if it has a phrase from the throw-out list<span id="ex-drop"></span>.</li>
+      </ol>
+      <p class="hint">The number beside a phrase is how many postings it matched in your scans so far. Nothing changes until you press Save. Not sure about a title? Type it under “Try a title” to see what would happen to it.</p>
+      <label class="check"><input type="checkbox" id="set-adv"><span>Show advanced options</span></label>
+    </section>
+    <section aria-labelledby="h-region">
+      <h2 id="h-region">Where to look</h2>
+      <p class="lead">Which jobs the Jobs tab lists. Scans still read every posting, so switching shows the others straight away.</p>
+      <div id="set-region" class="seg sched" role="group" aria-label="Where to look"></div>
+      <p id="region-text" class="hint" role="status"></p>
+    </section>
+    <section aria-labelledby="h-sched">
+      <h2 id="h-sched">Scan schedule</h2>
+      <p class="lead">How often the app scans every company you haven't left out, without you pressing Scan. A change here applies straight away, with no need to save.</p>
+      <div class="seg sched" id="set-sched" role="group" aria-label="How often to scan"></div>
+      <p id="sched-text" role="status"></p>
+      <p class="hint">Scheduled scans only run while the app is running in its terminal and the computer is awake. If one was missed, it starts as soon as the app is running again.</p>
+    </section>
+    <section aria-labelledby="h-lists">
+      <h2 id="h-lists">Scan lists</h2>
+      <p class="lead">Name a group of companies to scan together, such as banks or the companies you most want to work for. Your lists appear in the menu next to the Scan button. Changes here are saved straight away.</p>
+      <div id="set-lists"></div>
+    </section>
+    <section aria-labelledby="h-general">
+      <h2 id="h-general">Search links</h2>
+      <p class="lead">The searches each company gets a link to on the Companies tab. Changes here are saved straight away.</p>
+      <div id="set-general"></div>
+    </section>
+    <section aria-labelledby="h-terms">
+      <h2 id="h-terms"><span class="no">1</span>Search terms</h2>
+      <p class="lead">What gets typed into each career site's search. Untick a term to pause it. A new term finds jobs from the next scan on.</p>
+      <div id="set-terms"></div>
+    </section>
+    <section aria-labelledby="h-keep">
+      <h2 id="h-keep"><span class="no">2</span>Types of work to keep</h2>
+      <p class="lead">Open a type to see its phrases. A title is kept when it contains any of them as whole words, in any case. A * stands for any ending, so audit* also matches auditor.</p>
+      <div id="set-cats"></div>
+    </section>
+    <section aria-labelledby="h-drop">
+      <h2 id="h-drop"><span class="no">3</span>Titles to throw out</h2>
+      <p class="lead">A title with any of these is dropped, even when it matched a type of work above.</p>
+      <div id="set-drop"></div>
+    </section>
+    <section class="adv-only" aria-labelledby="h-vers">
+      <h2 id="h-vers">Versions and backup</h2>
+      <p class="lead">Every save is kept, up to the last 50. Nothing here changes until you save.</p>
+      <div id="set-vers"></div>
+    </section>
+    <section class="reset" aria-labelledby="h-reset">
+      <h2 id="h-reset">Start over</h2>
+      <p class="lead">Put every setting on this page back to how the app came. You'll be asked to confirm first.</p>
+      <button type="button" id="reset-all" class="danger">Reset all settings</button>
+    </section>
+    <p class="hint about" id="about"></p>
+  </div>
+  <aside class="side" aria-label="Check your settings">
+    <section aria-labelledby="h-fx"><h2 id="h-fx">What your changes do</h2><div id="set-fx" aria-live="polite"></div></section>
+    <section aria-labelledby="h-try"><h2 id="h-try">Try a title</h2>
+      <label class="field"><span>Job title</span><input type="text" id="try" autocomplete="off" maxlength="300" placeholder="Type any job title"></label>
+      <div id="try-out" aria-live="polite"></div></section>
+    <section aria-labelledby="h-lost"><h2 id="h-lost">Titles being thrown out</h2>
+      <label class="field"><span>Find a title that was thrown out</span><input type="search" id="lost-q" autocomplete="off" maxlength="100"></label>
+      <div id="lost"></div></section>
+  </aside>
+  <div id="savebar" class="savebar" role="region" aria-label="Unsaved changes" hidden>
+    <p id="save-text" role="status"></p>
+    <button type="button" id="set-undo">Undo last change</button>
+    <button type="button" id="set-discard">Discard all</button>
+    <button type="button" id="set-save" class="primary">Save changes</button>
+  </div>
+</main>
+
+<dialog id="reset-dlg" aria-labelledby="reset-title">
+  <form method="dialog">
+    <h2 id="reset-title">Reset all settings?</h2>
+    <p>This puts back how the app came:</p>
+    <ul class="plain-list">
+      <li>Search terms, types of work, titles to throw out and the advanced options. Any unsaved edits are discarded. The current version stays under “Earlier versions”, so you can load it again.</li>
+      <li>Scan schedule: back to Manually.</li>
+      <li>Where to look: back to USA only. Search links: back to the defaults.</li>
+    </ul>
+    <label class="check"><input type="checkbox" id="reset-lists"><span>Also delete my scan lists<small>These can't be brought back.</small></span></label>
+    <p>Your jobs, applications, saved and hidden marks, and companies you left out of scans are not changed.</p>
+    <p id="reset-err" class="err" role="alert"></p>
+    <div class="row"><button type="button" id="reset-cancel">Cancel</button><button type="submit" id="reset-go" class="danger">Reset everything</button></div>
+  </form>
+</dialog>
+<dialog id="src">
+  <form method="dialog">
+    <h2 id="src-title"></h2>
+    <p>Paste the address of the page where this company lists its jobs. The next scan will read that page to work out how to search it.</p>
+    <label class="field"><span>Careers page</span><input id="src-url" type="text" inputmode="url" placeholder="https://careers.example.com"></label>
+    <p id="src-err" class="err" role="alert"></p>
+    <div class="row"><button type="button" id="src-cancel">Cancel</button><button type="submit" id="src-save" class="primary">Save and scan</button></div>
+  </form>
+</dialog>
+<div id="toast" role="alert" hidden></div>
+<script src="/static/app.js" defer></script>
+<script src="/static/settings.js" defer></script>
+</body>
+</html>

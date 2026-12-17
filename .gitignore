@@ -1,0 +1,28 @@
+# Your own data and settings: never published
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+config/settings.json
+config/filters.json
+.env
+.env.*
+
+# Built and installed files
+.venv/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Test leftovers
+.testenv/
+.testtmp/
+.trial/
+
+# Editor and OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
