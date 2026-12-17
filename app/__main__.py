@@ -119,6 +119,7 @@ def main() -> None:
     ap.add_argument("--only", help="scan only companies whose name contains this")
     ap.add_argument("--no-browser", action="store_true", help="don't open a browser window")
     a = ap.parse_args()
+    store.init()  # create or upgrade the database first: companies() below reads tables that newer versions add
     try:
         from .classify import rules
         rules(), store.settings(), store.companies()
