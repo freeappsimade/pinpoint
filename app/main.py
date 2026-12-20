@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import __version__, filters, store
+from . import __version__, backup, filters, store
 from . import companies as C
 from .adapters import PLATFORM, language_copy, search_link
 from .classify import rules
@@ -29,6 +29,8 @@ from .scan import scanner
 
 STATIC = Path(__file__).parent / "static"
 MARKS = {"", "saved", "applied", "hidden"}
+OUTCOMES = {"", "offer", "rejected", "withdrawn"}  # '' while an application is still open
+NOTES_LIMIT = 10000
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
@@ -90,7 +92,7 @@ def job_dict(r, full: bool = False, by: dict | None = None) -> dict:
          "locations": json.loads(r["locations"]), "countries": json.loads(r["countries"]), "posted": (r["posted"] or "")[:10] or None, "posted_over": (r["posted"] or "").endswith("~"), "salary": r["salary"],
          "first_seen": r["first_seen"], "first_scan": r["first_scan"], "last_seen": r["last_seen"], "active": r["active"],
          "detailed": r["detailed"], "mark": r["mark"],
-         "applied_on": r["applied_on"], "contacted": bool(r["contacted"]), "interview": bool(r["interview"])}
+         "applied_on": r["applied_on"], "contacted": bool(r["contacted"]), "interview": bool(r["interview"]), "outcome": r["outcome"], "notes": r["notes"], "followed_up": r["followed_up"]}
     if full:
         d["description"] = r["description"]
     return d
@@ -102,11 +104,22 @@ def jobs(_req: Request):
         rows = con.execute("SELECT * FROM jobs WHERE active=1 AND matched=1 AND company_id NOT IN (SELECT company_id FROM boards WHERE skip=1)"
                            " AND company_id NOT IN (SELECT id FROM added_companies WHERE removed=1) OR mark IN ('saved','applied')").fetchall()
         scans = con.execute("SELECT * FROM scans WHERE finished IS NOT NULL AND scope<>'one' ORDER BY id DESC").fetchall()
-    last = dict(scans[0]) if scans else None
-    # "new" means first seen by the latest scan; on the very first scan everything is, so nothing is flagged
+    last, first = (dict(scans[0]), scans[-1]["id"]) if scans else (None, None)
+    # "new" means it hasn't been on your screen yet. After the very first scan that is everything, so nothing is flagged
+    new = lambda r: bool(not r["seen"] and first is not None and (r["first_scan"] or 0) > first)  # noqa: E731
     by = lookup()
-    return JSONResponse({"jobs": [job_dict(r, by=by) for r in rows], "last_scan": last, "categories": [{"id": c["id"], "label": c["label"], "shown": c["shown"]} for c in rules().cats],
-                         "new_from": last["id"] if len(scans) > 1 else None})
+    return JSONResponse({"jobs": [{**job_dict(r, by=by), "new": new(r)} for r in rows], "last_scan": last, "categories": [{"id": c["id"], "label": c["label"], "shown": c["shown"]} for c in rules().cats]})
+
+
+async def seen(req: Request):
+    """Remember which postings have been on screen, so they stop counting as new. seen=false takes that back."""
+    d = await body(req)
+    ids = d.get("ids")
+    if not isinstance(ids, list) or len(ids) > 50000 or not all(type(i) is int for i in ids) or not isinstance(d.get("seen", True), bool):
+        raise HTTPException(400, "Expected a list of job ids")
+    with store.db() as con:
+        con.executemany("UPDATE jobs SET seen=? WHERE id=?", [(int(d.get("seen", True)), i) for i in ids])
+    return JSONResponse({"ok": True})
 
 
 def search(req: Request):
@@ -138,35 +151,66 @@ async def body(req: Request) -> dict:
     return d
 
 
-async def mark(req: Request):
-    value = (await body(req)).get("mark", "")
-    if value not in MARKS:
+def set_mark(con, job_id: int, value: str) -> str | None:
+    """Mark one job and return its application date. The first time a job is marked applied, today becomes that date.
+    Unmarking keeps the date, answers and notes, so marking it again by mistake loses nothing."""
+    if not isinstance(value, str) or value not in MARKS:
         raise HTTPException(400, "Unknown mark")
-    with store.db() as con:
-        # the first time a job is marked applied, today becomes its application date. Unmarking keeps the date and
-        # answers, so marking it again by mistake loses nothing.
-        n = con.execute("UPDATE jobs SET mark=?, applied_on=CASE WHEN ?='applied' THEN COALESCE(applied_on, ?) ELSE applied_on END WHERE id=?",
-                        (value, value, date.today().isoformat(), req.path_params["id"])).rowcount
-        r = con.execute("SELECT applied_on FROM jobs WHERE id=?", (req.path_params["id"],)).fetchone()
+    n = con.execute("UPDATE jobs SET mark=?, seen=1, applied_on=CASE WHEN ?='applied' THEN COALESCE(applied_on, ?) ELSE applied_on END WHERE id=?",
+                    (value, value, date.today().isoformat(), job_id)).rowcount
     if not n:
         raise HTTPException(404, "No such job")
-    return JSONResponse({"ok": True, "applied_on": r["applied_on"]})
+    backup.touch()
+    return con.execute("SELECT applied_on FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
+
+
+async def mark(req: Request):
+    value = (await body(req)).get("mark", "")
+    with store.db() as con:
+        return JSONResponse({"ok": True, "applied_on": set_mark(con, req.path_params["id"], value)})
+
+
+async def mark_many(req: Request):
+    """Mark several jobs, all or none: {jobs: [{id, mark}]}. Undo also sends the application date each one had."""
+    todo = (await body(req)).get("jobs")
+    if not isinstance(todo, list) or not 0 < len(todo) <= 5000 or not all(isinstance(x, dict) and type(x.get("id")) is int for x in todo):
+        raise HTTPException(400, "Expected a list of jobs")
+    out = {}
+    with store.db() as con:
+        for x in todo:
+            out[x["id"]] = set_mark(con, x["id"], x.get("mark"))
+            if "applied_on" in x:
+                out[x["id"]] = a_date(x["applied_on"])
+                con.execute("UPDATE jobs SET applied_on=? WHERE id=?", (out[x["id"]], x["id"]))
+    return JSONResponse({"ok": True, "applied_on": out})
+
+
+def a_date(v) -> str | None:
+    """A real calendar date written like 2026-12-16, or None."""
+    try:
+        return v if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) and date.fromisoformat(v) else None
+    except ValueError:
+        return None
 
 
 async def application(req: Request):
-    """Change an application's date, or whether the company got in touch or offered an interview."""
+    """Change an application: its date, whether the company got in touch or offered an interview, how it ended, the
+    date you followed up, or your notes."""
     d = await body(req)
     f = {}
-    if "applied_on" in d:
-        v = d["applied_on"]
-        if v is not None:
-            try:
-                ok = isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) and date.fromisoformat(v)
-            except ValueError:
-                ok = False
-            if not ok:
+    for k in ("applied_on", "followed_up"):
+        if k in d:
+            if d[k] is not None and not a_date(d[k]):
                 raise HTTPException(400, "Use a date like 2026-12-16")
-        f["applied_on"] = v
+            f[k] = d[k]
+    if "outcome" in d:
+        if not isinstance(d["outcome"], str) or d["outcome"] not in OUTCOMES:
+            raise HTTPException(400, "Unknown status")
+        f["outcome"] = d["outcome"]
+    if "notes" in d:
+        if not isinstance(d["notes"], str) or len(d["notes"]) > NOTES_LIMIT:
+            raise HTTPException(400, f"Notes can be up to {NOTES_LIMIT:,} characters")
+        f["notes"] = d["notes"].strip()
     for k in ("contacted", "interview"):
         if k in d:
             if not isinstance(d[k], bool):
@@ -178,6 +222,7 @@ async def application(req: Request):
         n = con.execute(f"UPDATE jobs SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), req.path_params["id"])).rowcount
     if not n:
         raise HTTPException(404, "No such job")
+    backup.touch()
     return JSONResponse({"ok": True})
 
 
@@ -338,6 +383,7 @@ async def companies_add(req: Request):
         if have + len(new) > ADDED_LIMIT:
             raise HTTPException(400, f"That would make {have + len(new):,} added companies. The limit is {ADDED_LIMIT:,}.")
         store.add_companies(con, new)
+    backup.touch()
     return JSONResponse({"added": len(new), "skipped": len(rows) - len(new)})
 
 
@@ -351,33 +397,40 @@ async def companies_remove(req: Request):
         lists = store.pref(con, "scan_lists", [])
         kept = [dict(x, companies=[i for i in x["companies"] if i != cid]) for x in lists]
         store.set_pref(con, "scan_lists", [x for x in kept if x["companies"]])
+    backup.touch()
     return JSONResponse({"ok": True})
 
 
 # ---------------------------------------------------------------- backup of your marks and applications
 
-BACKUP_KIND, OLD_KINDS, BACKUP_FIELDS = "pinpoint-backup", {"f500-job-marks"}, ("company_id", "ext_key", "platform", "title", "url", "mark", "applied_on", "contacted", "interview", "active", "posted")
+BACKUP_KIND, OLD_KINDS, BACKUP_LIMIT = backup.KIND, {"f500-job-marks"}, 30 * 1024 * 1024
 
 
 def marks_backup(_req: Request):
     """Every job you saved, applied to or hid, and the companies you added, with enough to bring them back into a
     fresh copy of the app."""
     with store.db() as con:
-        rows = con.execute(f"SELECT {','.join(BACKUP_FIELDS)} FROM jobs WHERE mark<>'' ORDER BY company_id, id").fetchall()
-        mine = store.added(con, removed=True)
-    by = {c["id"]: c for c in store.builtin() + mine}
-    used = {r["company_id"] for r in rows}
-    return JSONResponse({"kind": BACKUP_KIND, "version": 2, "saved_at": store.now(),
-                         "companies": [{"id": c["id"], "name": c["name"], "website": c["domain"], "careers_page": c["careers_page"] or "",
-                                        "group": c["group"], "removed": c["removed"]} for c in mine if not c["removed"] or c["id"] in used],
-                         "jobs": [{**dict(r), "company": by.get(r["company_id"], {}).get("name"), "contacted": bool(r["contacted"]),
-                                   "interview": bool(r["interview"]), "active": bool(r["active"])} for r in rows]})
+        return JSONResponse(backup.collect(con))
+
+
+def marks_backups(_req: Request):
+    """The backups the app made by itself."""
+    return JSONResponse({"folder": "data/backups" if store.DB.parent.name == "data" else str(backup.folder()), "files": backup.listing()})
 
 
 async def marks_restore(req: Request):
+    d = await filter_body(req, BACKUP_LIMIT, "a backup")
+    if "name" in d and "kind" not in d:  # one the app made by itself
+        d = backup.load(d["name"])
+        if d is None:
+            raise HTTPException(404, "That backup is no longer there, or can't be read")
+    return JSONResponse(await run_in_threadpool(restore, d))
+
+
+def restore(d: dict) -> dict:
     """Put marks and applications from a backup back. A job already here keeps its scanned details and gets the
-    backup's mark and answers; one that isn't is added from the backup."""
-    d = await filter_body(req)  # same size cap as a settings file
+    backup's mark and answers; one that isn't is added from the backup. Marks made since stay, and what is there now
+    is saved to a file first, so a restore can itself be undone."""
     if (d.get("kind") != BACKUP_KIND and d.get("kind") not in OLD_KINDS) or not isinstance(d.get("jobs"), list):
         raise HTTPException(400, "That isn't a backup from the Applied tab")
     # Companies you added get other ids in another copy of the app: match each by its website, adding it if missing
@@ -405,32 +458,37 @@ async def marks_restore(req: Request):
         if not isinstance(j, dict) or j.get("company_id") not in known or not isinstance(j.get("ext_key"), str) or not j["ext_key"] \
                 or j.get("mark") not in MARKS - {""} or not isinstance(j.get("title"), str) or not str(j.get("url") or "").startswith("https://"):
             continue
-        on = j.get("applied_on")
-        try:
-            on = on if isinstance(on, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", on) and date.fromisoformat(on) else None
-        except ValueError:
-            on = None
+        text = lambda k, n: j[k][:n] if isinstance(j.get(k), str) else ""  # noqa: B023, E731
         good.append({"company_id": j["company_id"], "ext_key": j["ext_key"][:300], "platform": str(j.get("platform") or "")[:60], "title": j["title"][:300],
-                     "url": j["url"][:2000], "mark": j["mark"], "applied_on": on, "contacted": int(j.get("contacted") is True),
+                     "url": j["url"][:2000], "mark": j["mark"], "applied_on": a_date(j.get("applied_on")), "followed_up": a_date(j.get("followed_up")), "contacted": int(j.get("contacted") is True),
                      "interview": int(j.get("interview") is True), "active": int(j.get("active") is True),
-                     "posted": j["posted"][:11] if isinstance(j.get("posted"), str) else None})
+                     "posted": j["posted"][:11] if isinstance(j.get("posted"), str) else None,
+                     "outcome": j["outcome"] if j.get("outcome") in OUTCOMES else "", "notes": text("notes", NOTES_LIMIT),
+                     "salary": text("salary", 300) or None, "description": text("description", 20000),
+                     "locations": json.dumps([str(x)[:200] for x in j["locations"][:50]] if isinstance(j.get("locations"), list) else [], ensure_ascii=False)})
     if not good:
         raise HTTPException(400, "Nothing in that file could be restored")
     added = updated = 0
     t = store.now()
     with store.db() as con:
+        backup.write(con, before="restore")
         for g in good:
-            n = con.execute("UPDATE jobs SET mark=?, applied_on=COALESCE(?, applied_on), contacted=?, interview=? WHERE company_id=? AND ext_key=?",
-                            (g["mark"], g["applied_on"], g["contacted"], g["interview"], g["company_id"], g["ext_key"])).rowcount
+            # a backup without a note (an older one, say) never wipes a note that is here
+            n = con.execute("""UPDATE jobs SET mark=:mark, applied_on=COALESCE(:applied_on, applied_on), contacted=:contacted, interview=:interview,
+                               followed_up=COALESCE(:followed_up, followed_up), outcome=CASE WHEN :outcome='' THEN outcome ELSE :outcome END,
+                               notes=CASE WHEN :notes='' THEN notes ELSE :notes END,
+                               description=CASE WHEN description='' THEN :description ELSE description END
+                               WHERE company_id=:company_id AND ext_key=:ext_key""", g).rowcount
             if n:
                 updated += 1
                 continue
             con.execute("""INSERT INTO jobs(company_id,ext_key,platform,title,url,categories,work_mode,work_mode_why,locations,countries,raw_locations,
-                           posted,first_seen,last_seen,active,matched,mark,applied_on,contacted,interview)
-                           VALUES(?,?,?,?,?,'[]','unknown','','[]','[]','[]',?,?,?,?,0,?,?,?,?)""",
-                        (g["company_id"], g["ext_key"], g["platform"], g["title"], g["url"], g["posted"], t, t, g["active"], g["mark"], g["applied_on"], g["contacted"], g["interview"]))
+                           posted,first_seen,last_seen,active,matched,mark,applied_on,contacted,interview,followed_up,outcome,notes,salary,description,seen)
+                           VALUES(:company_id,:ext_key,:platform,:title,:url,'[]','unknown','',:locations,'[]','[]',:posted,:t,:t,:active,0,:mark,
+                           :applied_on,:contacted,:interview,:followed_up,:outcome,:notes,:salary,:description,1)""", {**g, "t": t})
             added += 1
-    return JSONResponse({"ok": True, "updated": updated, "added": added, "skipped": len(d["jobs"]) - len(good)})
+    backup.touch()
+    return {"ok": True, "updated": updated, "added": added, "skipped": len(d["jobs"]) - len(good)}
 
 
 # ---------------------------------------------------------------- scan schedule
@@ -475,6 +533,10 @@ async def ticker():
             run_if_due()
         except Exception as e:  # the schedule must never take the app down
             print(f"Scheduled scan didn't start: {e}")
+        try:
+            await run_in_threadpool(backup.keep_up)
+        except Exception as e:
+            print(f"Couldn't save a backup of your marks: {e}")
         await asyncio.sleep(30)
 
 
@@ -628,12 +690,12 @@ def names() -> dict[int, str]:
     return {i: c["name"] for i, c in lookup().items()}
 
 
-async def filter_body(req: Request) -> dict:
+async def filter_body(req: Request, limit: int = 512 * 1024, what: str = "a filter file") -> dict:
     raw = bytearray()
     async for chunk in req.stream():
         raw += chunk
-        if len(raw) > 512 * 1024:
-            raise HTTPException(413, "That is too large to be a filter file")
+        if len(raw) > limit:
+            raise HTTPException(413, f"That is too large to be {what}")
     try:
         d = json.loads(bytes(raw))
     except (ValueError, RecursionError):
@@ -721,18 +783,22 @@ async def lifespan(_app):
             await scanner.task
         except BaseException:
             pass
+    try:
+        backup.keep_up()  # marks made in the last half minute
+    except Exception as e:
+        print(f"Couldn't save a backup of your marks: {e}")
 
 
 app = Starlette(routes=[
     Route("/", index), Route("/api/jobs", jobs), Route("/api/search", search), Route("/api/jobs/{id:int}", job), Route("/api/jobs/{id:int}/mark", mark, methods=["POST"]),
-    Route("/api/jobs/{id:int}/application", application, methods=["POST"]),
+    Route("/api/jobs/{id:int}/application", application, methods=["POST"]), Route("/api/marks", mark_many, methods=["POST"]), Route("/api/seen", seen, methods=["POST"]),
     Route("/api/companies", coverage), Route("/api/companies/{id:int}/source", set_source, methods=["POST"]),
     Route("/api/companies/skip", set_skip, methods=["POST"]),
     Route("/api/companies/check", companies_check, methods=["POST"]), Route("/api/companies/add", companies_add, methods=["POST"]),
     Route("/api/companies/remove", companies_remove, methods=["POST"]),
     Route("/api/schedule", schedule_get), Route("/api/schedule", schedule_set, methods=["POST"]),
     Route("/api/lists", lists_get), Route("/api/lists", lists_save, methods=["POST"]), Route("/api/lists/delete", lists_delete, methods=["POST"]),
-    Route("/api/marks/backup", marks_backup), Route("/api/marks/restore", marks_restore, methods=["POST"]),
+    Route("/api/marks/backup", marks_backup), Route("/api/marks/backups", marks_backups), Route("/api/marks/restore", marks_restore, methods=["POST"]),
     Route("/api/version", version),
     Route("/api/general", general_get), Route("/api/general", general_set, methods=["POST"]), Route("/api/settings/reset", reset_all, methods=["POST"]),
     Route("/api/scan", scan_status), Route("/api/scan", scan_start, methods=["POST"]), Route("/api/scan/stop", scan_stop, methods=["POST"]),

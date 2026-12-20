@@ -65,19 +65,41 @@ def db():
 
 # Columns added since the first version. matched=0 is a posting the filters currently drop: it is kept so that a
 # filter change can bring it back at once. stamp says which filters a posting was last sorted under. skip=1 is a company
-# the user left out of scans. applied_on, contacted and interview track an application (date, and 1/0 for yes/no).
+# the user left out of scans. applied_on, contacted and interview track an application (date, and 1/0 for yes/no), and so
+# do outcome ('' while open), notes and followed_up (date). seen=1 is a posting that has been on screen.
 ADDED = {"jobs": {"matched": "INTEGER NOT NULL DEFAULT 1", "stamp": "TEXT NOT NULL DEFAULT ''", "applied_on": "TEXT",
-                  "contacted": "INTEGER NOT NULL DEFAULT 0", "interview": "INTEGER NOT NULL DEFAULT 0"}, "boards": {"plan": "TEXT", "skip": "INTEGER NOT NULL DEFAULT 0"}}
+                  "contacted": "INTEGER NOT NULL DEFAULT 0", "interview": "INTEGER NOT NULL DEFAULT 0",
+                  "outcome": "TEXT NOT NULL DEFAULT ''", "notes": "TEXT NOT NULL DEFAULT ''", "followed_up": "TEXT", "seen": "INTEGER NOT NULL DEFAULT 0"},
+         "boards": {"plan": "TEXT", "skip": "INTEGER NOT NULL DEFAULT 0"}}
+
+
+def _backup_before_update(con) -> None:
+    """The first time a new version opens the database, save your marks to a file before anything is changed."""
+    from . import __version__, backup
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"jobs", "prefs"} <= tables or pref(con, "app_version") == __version__:
+        return
+    try:
+        backup.write(con, before=__version__)
+    except OSError as e:  # a full disk, say. Updating only ever adds to the database, so go on, but say so
+        print(f"Couldn't save a backup before updating ({e}). Your marks are still in {DB}.", flush=True)
 
 
 def init() -> None:
+    from . import __version__
     with db() as con:
+        _backup_before_update(con)
         con.executescript(SCHEMA)
         for table, cols in ADDED.items():
             have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
             for name, kind in cols.items():
                 if name not in have:
                     con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                    if name == "seen":  # an update: what earlier scans found has been there to look at, so only the last scan's finds are new
+                        con.execute("UPDATE jobs SET seen=1 WHERE first_scan IS NULL OR first_scan < "
+                                    "(SELECT COALESCE(MAX(id), 0) FROM scans WHERE finished IS NOT NULL AND scope<>'one')")
+        if pref(con, "app_version") != __version__:
+            set_pref(con, "app_version", __version__)
         con.execute("CREATE INDEX IF NOT EXISTS jobs_shown ON jobs(active, matched)")
         if not con.execute("SELECT 1 FROM sqlite_sequence WHERE name='added_companies'").fetchone():
             con.execute("INSERT INTO sqlite_sequence(name, seq) VALUES('added_companies', ?)", (ADDED_FROM - 1,))
@@ -209,6 +231,8 @@ def upsert_job(con, company_id: int, scan_id: int | None, row: dict) -> bool:
     cur = con.execute("SELECT id FROM jobs WHERE company_id=? AND ext_key=?", (company_id, row["ext_key"])).fetchone()
     f = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (list, tuple)) else v) for k, v in row.items()}
     if cur:
+        if not f.get("description"):  # couldn't be read this time: keep the text read before
+            f.pop("description", None)
         con.execute(f"UPDATE jobs SET {','.join(k + '=?' for k in f)}, last_seen=?, active=1 WHERE id=?", (*f.values(), t, cur["id"]))
         return False
     f.update(company_id=company_id, first_seen=t, last_seen=t, first_scan=scan_id)

@@ -333,7 +333,7 @@ async def scan_company(c: Client, co: dict, gate: WorkdayGate, scan_id: int | No
             con.executemany("UPDATE jobs SET active=0 WHERE company_id=? AND ext_key=?", [(co["id"], k) for k in have if k not in keys])
         else:  # otherwise not seeing a posting doesn't prove it is gone, so let it lapse after two weeks unseen
             con.execute("UPDATE jobs SET active=0 WHERE company_id=? AND last_seen<?", (co["id"], _days_ago(PARTIAL_DAYS)))
-        con.execute("DELETE FROM jobs WHERE company_id=? AND active=0 AND matched=0 AND mark=''", (co["id"],))
+        con.execute("DELETE FROM jobs WHERE company_id=? AND active=0 AND matched=0 AND mark='' AND notes='' AND applied_on IS NULL", (co["id"],))
         con.execute("DELETE FROM term_hits WHERE company_id=?", (co["id"],))
         con.executemany("INSERT INTO term_hits(company_id,term,kept,only_this,covered) VALUES(?,?,?,?,?)", [
             *((co["id"], t, len(ids & kept), len((ids & kept) - set().union(*(o for u, o in by_term.items() if u != t))), 0) for t, ids in by_term.items()),

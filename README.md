@@ -23,11 +23,15 @@ From the terminal, without the web page:
 
 ## Moving up from an earlier version
 
-1. On the **Applied** tab of the old app, click **Download a backup**. It covers every job you've applied to, saved or hidden, with your dates and Yes/No answers, and the companies you added. Backups from F500 Jobs, this app's earlier name, restore too.
+1. On the **Applied** tab of the old app, click **Download a backup**. It covers every job you've applied to, saved or hidden, with your dates, answers, status and notes, and the companies you added. Backups from F500 Jobs, this app's earlier name, restore too.
 2. Stop the old app (Ctrl+C in its terminal) and unzip the new one next to it. Don't unzip it over the old folder or delete the old folder yet.
 3. Copy the old `data` folder into the new folder, replacing the empty one if there is one. It holds your jobs, saved and applied marks, settings and scan history. If that copy goes wrong, start the new app and use **Restore from a backup** on the Applied tab with the file from step 1.
 4. If you had edited `config/keywords.json` or `config/settings.json`, copy those into the new `config` folder too. An edited `keywords.json` is read once, on first start. After that, everything is changed on the **Search settings** tab.
 5. Run `./run.sh`.
+
+If you get the app with git, stop it, run `git pull`, and start it again. Your `data` folder isn't part of the repository, so it stays as it is.
+
+The first time a new version opens your database, it saves a backup of your marks in `data/backups` before changing anything. Updates only add to the database.
 
 The first version didn't store the postings it dropped, so run one scan before judging a filter change by its preview.
 
@@ -47,8 +51,11 @@ Broad word first: many sites return their whole list for "security" within the l
 
 ## Day to day
 
-- **Jobs tab.** Click a title to open the details and the description. **Save** and **Hide** are on every card, and **Collapse** at the bottom folds an open job back up. The **Show** menu picks what's listed: everything except hidden jobs (the default), everything except hidden and applied ones, or only your saved, applied or hidden jobs. To bring a hidden job back, choose **Hidden** and press **Unhide**.
-- **Applied tab.** Every job you mark as applied, with the date you applied and Yes/No buttons for whether the company contacted you and whether you had an interview. **Download a backup** saves all your marks to a file, and **Restore from a backup** puts them back.
+- **Jobs tab.** Click a title to open the details and the description. **Save** and **Hide** are on every card, and **Collapse** at the bottom folds an open job back up. The **Show** menu picks what's listed: everything except hidden jobs (the default), everything except hidden and applied ones, or only your saved, applied or hidden jobs. To bring a hidden job back, choose **Hidden** and press **Unhide**. After any of these, **Undo** appears at the bottom for ten seconds.
+- **New jobs.** The number beside **Jobs** counts postings you haven't seen yet, in the types of work you have ticked. A posting counts as seen once its card has been on screen for a second. Tick **Only new since you last looked** to list just those, or press **Mark all as seen**.
+- **Repeated postings.** Postings with the same title, employer and work mode share one card. Open it to see each one, with its own link and **Mark as applied**. **Save** and **Hide** on the card cover all of them. Untick **Group repeated postings** to list them one by one.
+- **Applied tab.** Every job you mark as applied, with the date you applied, Yes/No buttons for whether the company contacted you and whether you had an interview, and a status (In progress, Offer, Rejected, Withdrawn). **Notes and description** holds your own notes and the job description as the app saved it, which stays after the posting is taken down. After 14 days without an answer a reminder appears. **I followed up** restarts that count. **Download a backup** saves all your marks to a file, and **Restore from a backup** puts them back.
+- **Automatic backups.** The app also saves your marks to `data/backups` when you change something, and before every update and restore. It keeps the last 10 days with changes. Restore any of them on the Applied tab. They are on the same disk as the app, so download a backup now and then too.
 - **Where to look.** With **USA only** (the default), jobs whose offices are all outside the US are left off the Jobs tab. Jobs that don't say where they are stay listed. **Whole world** lists everything and brings back the Country filter. Scans read every posting either way, so switching takes effect at once.
 - **Scan schedule.** Scans run only when you press **Scan**, unless you choose every 4, 8, 12 or 24 hours. Scheduled scans run only while the app is running and the computer is awake. Please keep it to a few scans a day: every copy of this app scanning more often is how career sites come to block it.
 - **Scanning part of the list.** The menu next to **Scan** offers every company, each group (Largest US companies, Tech & security, and any groups you add) and your scan lists.
@@ -83,7 +90,7 @@ Added companies are stored in `data/jobs.db`, so app updates never remove them, 
 
 - **Date posted** is the date on the company's own posting. Some sites only say "30+ days ago", which shows as "Over 30 days ago".
 - **No date given** means the site doesn't publish one. "First found" under it is when this app first saw the job. These sort below dated jobs under **Newest posting**. Sort by **Most recently found** to mix them in.
-- **New since last scan** means the job wasn't there the scan before.
+- **New** means the posting hasn't been on your screen yet. After the very first scan nothing is marked new, because everything would be.
 
 ## How it's put together
 
@@ -137,7 +144,7 @@ If a company moved to a new careers site, use **Set page** on its row and paste 
 - `config/settings.json`: port, pacing and limits. It is created on first start. `companies_at_once` can go down if your connection struggles.
 - `config/companies.json`: the built-in companies and each one's sources. App updates replace this file, so add your own companies on **Search settings → Companies** instead.
 
-Your data is one file, `data/jobs.db`, which also holds your search settings. Deleting it starts over, so download a backup of the settings first if you want to keep them.
+Your data is one file, `data/jobs.db`, which also holds your search settings. Backups of your marks are beside it in `data/backups`. Deleting it starts over, so download a backup of the settings first if you want to keep them.
 
 ## Security notes
 

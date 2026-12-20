@@ -11,7 +11,7 @@
 <header class="top">
   <h1>pinpoint</h1>
   <nav class="tabs" aria-label="Views">
-    <a href="#jobs" data-view="jobs" aria-current="page">Jobs</a>
+    <a href="#jobs" data-view="jobs" aria-current="page">Jobs<span id="new-n" class="tabnum"></span></a>
     <a href="#applied" data-view="applied">Applied<span id="applied-n" class="tabnum"></span></a>
     <a href="#companies" data-view="companies">Companies</a>
     <a href="#settings" data-view="settings">Search settings<span id="set-dot" hidden> (unsaved)</span></a>
@@ -46,7 +46,11 @@
         <p class="hint under" id="age-note" hidden>Jobs with no posting date count from the day this app first found them.</p>
         <label class="field"><span>Show</span><select name="mark">
           <option value="">Everything except hidden</option><option value="open">Not hidden or applied</option><option value="saved">Saved</option><option value="applied">Applied</option><option value="hidden">Hidden</option></select></label>
-        <label class="check"><input type="checkbox" name="fresh"><span>New in the last scan only</span></label>
+        <div>
+          <label class="check"><input type="checkbox" name="fresh"><span>Only new since you last looked</span></label>
+          <label class="check"><input type="checkbox" name="group"><span>Group repeated postings</span></label>
+        </div>
+        <button type="button" id="seen-all" hidden></button>
         <button type="button" id="reset">Reset filters</button>
       </form>
     </details>
@@ -75,9 +79,11 @@
     <button type="button" id="a-restore">Restore from a backup</button>
     <input type="file" id="a-file" accept=".json,application/json" class="sr" tabindex="-1" aria-hidden="true">
   </div>
-  <p class="hint a-note">Your applications are saved in this app's data folder. Before updating the app, download a backup: it covers everything you've applied to, saved or hidden.</p>
+  <p class="hint a-note">Your applications are saved in this app's data folder, and updating the app doesn't change them. A backup covers everything you've applied to, saved or hidden, with your notes.</p>
+  <details id="a-auto" class="auto"></details>
+  <div class="seg a-filter" id="a-filter" role="group" aria-label="Filter applications" hidden></div>
   <div class="scroll" id="a-table"><table>
-    <thead><tr><th>Job</th><th>Date applied</th><th>Contacted by company</th><th>Interview</th></tr></thead>
+    <thead><tr><th>Job</th><th>Date applied</th><th>Contacted by company</th><th>Interview</th><th>Status</th></tr></thead>
     <tbody id="a-body"></tbody>
   </table></div>
   <div id="a-empty" class="empty" hidden>

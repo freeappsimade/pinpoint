@@ -3,8 +3,8 @@ const $ = (s) => document.querySelector(s);
 const MODES = [["remote", "Remote"], ["hybrid", "Hybrid"], ["onsite", "On-site"], ["unknown", "Not stated"]];
 const MODE = Object.fromEntries(MODES);
 const PAGE = 60;
-const DEFAULTS = { q: "", mode: [], cat: [], place: "", country: "", age: "", mark: "", fresh: false, sort: "new" };
-const state = { jobs: [], cats: {}, last: null, companies: [], company: null, shown: PAGE, open: new Set(), details: new Map(), cfilter: "all", scan: { running: false } };
+const DEFAULTS = { q: "", mode: [], cat: [], place: "", country: "", age: "", mark: "", fresh: false, group: true, sort: "new" };
+const state = { jobs: [], cats: {}, last: null, companies: [], company: null, shown: PAGE, open: new Set(), details: new Map(), cfilter: "all", scan: { running: false }, cards: new Map(), fresh: new Set(), appliedTo: new Set(), afilter: "all", aopen: new Set() };
 let f = { ...DEFAULTS, ...load("filters", {}) };
 const VIEWS = ["jobs", "applied", "companies", "settings"];
 
@@ -31,7 +31,11 @@ async function api(path, body) {
   return path === "/api/export" ? r.blob() : r.json();
 }
 let toastTimer;
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 5000); }
+function toast(msg, undo) {  // with undo, the message has an Undo button and stays a little longer
+  const t = $("#toast"); t.replaceChildren(msg); t.hidden = false;
+  if (undo) t.append(el("button", { type: "button", on: { click: () => { t.hidden = true; undo(); } } }, "Undo"));
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), undo ? 10000 : 5000);
+}
 
 /* Home at one end, office at the other, and a marker for where this job sits between them. */
 function track(mode) {
@@ -54,7 +58,6 @@ function ago(iso) {
 const day = (iso) => new Date(iso.length > 10 ? iso : iso + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 const daysOld = (iso) => Math.floor((Date.now() - new Date(iso.length > 10 ? iso : iso + "T12:00:00")) / DAY);
 const postedText = (j) => (!j.posted ? "No date given" : j.posted_over ? `Over ${daysOld(j.posted)} days ago` : ago(j.posted));
-const isNew = (j) => state.newFrom != null && j.first_scan >= state.newFrom;
 const plural = (n, one, many = one + "s") => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 /* ---------- filtering ---------- */
@@ -88,66 +91,157 @@ function placeText(j) {
   if (!j.locations.length) return "Office not listed";
   return j.locations.length > 2 ? `${j.locations.slice(0, 2).join("; ")} and ${j.locations.length - 2} more` : j.locations.join("; ");
 }
-function row(j) {
-  const open = state.open.has(j.id);
-  const setMark = (m) => async () => {
-    const next = j.mark === m ? "" : m, was = j.mark; j.mark = next; drawJobs();
-    try { j.applied_on = (await api(`/api/jobs/${j.id}/mark`, { mark: next })).applied_on; drawJobs(); } catch (e) { j.mark = was; drawJobs(); toast(e.message); }
-  };
-  const markBtn = (m, label) => el("button", { type: "button", "aria-pressed": String(j.mark === m), on: { click: setMark(m) } }, label);
+/* Postings with the same title at the same employer, in the same work mode and with the same mark, share one card. */
+const sameJob = (j) => `${j.company_id}|${j.employer || ""}|${j.title.toLowerCase().replace(/\s+/g, " ").trim()}`;
+function cards(list) {
+  if (!f.group) return list.map((j) => [j]);
+  const by = new Map();
+  for (const j of list) { const k = `${sameJob(j)}|${j.mode}|${j.mark}`; if (by.has(k)) by.get(k).push(j); else by.set(k, [j]); }
+  return [...by.values()];
+}
+const MARKED = { applied: "Marked as applied", saved: "Saved", hidden: "Hidden" }, UNMARKED = { applied: "No longer marked as applied", saved: "No longer saved", hidden: "No longer hidden" };
+/* Change the mark on one posting or a whole card, with a way back. */
+async function setMark(g, mark) {
+  const leaving = g.filter((j) => j.mark === "applied" && mark !== "applied");
+  if (leaving.length && !confirm(`Take ${leaving.length === 1 ? `“${leaving[0].title}”` : `these ${leaving.length} postings`} off your Applied tab?\n\nThe date, answers and notes are kept, and come back if you mark it as applied again.`)) return;
+  const was = g.map((j) => ({ id: j.id, mark: j.mark, applied_on: j.applied_on }));
+  if ([...state.cards.values()].find((c) => c.includes(g[0]))?.length > g.length) g.forEach((j) => state.open.delete(j.id));  // it leaves its group for a card of its own: keep that one folded
+  if (await sendMarks(g.map((j) => ({ id: j.id, mark }))))
+    toast(`${mark ? MARKED[mark] : UNMARKED[was[0].mark]}${g.length > 1 ? `: ${g.length} postings` : ""}.`, async () => { if (await sendMarks(was)) toast("Undone."); });
+}
+async function sendMarks(list) {
+  const by = new Map(state.jobs.map((j) => [j.id, j])), old = list.map((x) => by.get(x.id)).filter(Boolean).map((j) => [j, j.mark, j.applied_on]);
+  const draw = () => { drawJobs(); if (!$("#view-applied").hidden) drawApplied(); };
+  list.forEach((x) => { const j = by.get(x.id); if (j) j.mark = x.mark; }); draw();
+  try {
+    const r = await api("/api/marks", { jobs: list });
+    for (const j of state.jobs) if (j.id in r.applied_on) j.applied_on = r.applied_on[j.id];
+    draw(); return true;
+  } catch (e) { for (const [j, m, on] of old) { j.mark = m; j.applied_on = on; } draw(); toast(`Not saved. ${e.message}`); return false; }
+}
+const markBtn = (g, m, label, extra) => el("button", { type: "button", "aria-pressed": String(g[0].mark === m), "aria-label": extra, on: { click: () => setMark(g, g[0].mark === m ? "" : m) } }, label);
+function groupPlaces(g) {
+  const all = [...new Set(g.flatMap((j) => j.locations))];
+  if (g.length === 1 || !all.length) return placeText(g[0]);
+  return all.length > 2 ? `${all.slice(0, 2).join("; ")} and ${all.length - 2} more` : all.join("; ");
+}
+const isOpen = (g) => g.some((j) => state.open.has(j.id));
+function row(g) {
+  const j = g[0], many = g.length > 1, open = isOpen(g), fresh = g.filter(isNew).length;
   const li = el("li", { class: "job" + (open ? " open" : ""), "data-id": j.id },
     el("div", { class: "line" },
       el("div", {},
-        el("button", { type: "button", class: "title", "aria-expanded": String(open), on: { click: () => toggle(j) } }, j.title),
-        el("p", { class: "who" }, el("b", {}, j.employer || j.company), j.employer ? `, part of ${j.company}` : "", `, ${catText(j)}`, j.active ? null : ", no longer listed")),
-      el("div", { class: "where" }, el("span", { class: `mode ${j.mode}` }, track(j.mode), MODE[j.mode]), el("span", {}, placeText(j))),
+        el("button", { type: "button", class: "title", "aria-expanded": String(open), on: { click: () => toggle(g) } }, j.title),
+        el("p", { class: "who" }, el("b", {}, j.employer || j.company), j.employer ? `, part of ${j.company}` : "", `, ${catText(j)}`, g.some((x) => x.active) ? null : ", no longer listed"),
+        many ? el("p", { class: "who" }, el("span", { class: "many" }, `${g.length} postings`)) : null,
+        j.mark !== "applied" && state.appliedTo.has(sameJob(j)) ? el("p", { class: "who" }, "You applied to another posting with this title") : null),
+      el("div", { class: "where" }, el("span", { class: `mode ${j.mode}` }, track(j.mode), MODE[j.mode]), el("span", {}, groupPlaces(g))),
       el("div", { class: "when" }, el("span", { class: "lbl" }, "Posted: "), el("span", {}, postedText(j)),
-        el("small", {}, j.posted ? (!j.posted_over && daysOld(j.posted) < 31 ? day(j.posted) : "") : `First found ${ago(j.first_seen).toLowerCase()}`), isNew(j) ? el("span", { class: "new" }, "New since last scan") : null),
-      el("div", { class: "acts" }, j.mark === "hidden" ? null : markBtn(j.mark === "applied" ? "applied" : "saved", j.mark === "applied" ? "Applied" : j.mark === "saved" ? "Saved" : "Save"), markBtn("hidden", j.mark === "hidden" ? "Unhide" : "Hide"))));
-  if (open) li.append(detail(j, markBtn));
+        el("small", {}, j.posted ? (!j.posted_over && daysOld(j.posted) < 31 ? day(j.posted) : "") : `First found ${ago(j.first_seen).toLowerCase()}`), fresh ? el("span", { class: "new" }, many && fresh < g.length ? `${fresh} new` : "New") : null),
+      el("div", { class: "acts" }, j.mark === "hidden" ? null : markBtn(g, j.mark === "applied" ? "applied" : "saved", j.mark === "applied" ? "Applied" : j.mark === "saved" ? "Saved" : "Save", many ? `${j.mark ? "Take the mark off" : "Save"} all ${g.length} postings` : null), markBtn(g, "hidden", j.mark === "hidden" ? "Unhide" : "Hide", many ? `${j.mark === "hidden" ? "Unhide" : "Hide"} all ${g.length} postings` : null))));
+  if (open) li.append(detail(g));
   return li;
 }
-function detail(j, markBtn) {
-  const d = state.details.get(j.id), dl = el("dl");
-  const add = (k, v) => v && dl.append(el("dt", {}, k), el("dd", {}, v));
+const applyBtn = (j, extra) => markBtn([j], "applied", j.mark === "applied" ? "Marked as applied" : "Mark as applied", extra);
+function facts(j) {
+  const dl = el("dl"), add = (k, v) => v && dl.append(el("dt", {}, k), el("dd", {}, v));
   add("Work mode", `${MODE[j.mode]}. ${j.why}`);
   add(j.locations.length > 1 ? "Offices" : "Office", j.locations.join("; "));
   add("Pay", j.salary);
   add("Date posted", j.posted_over ? `${postedText(j)}. The company's site doesn't give the exact date` : j.posted ? `${day(j.posted)}, as given by the company` : "The company's site doesn't give one");
   add("First found", `${day(j.first_seen)}, by this app`);
   add("Last seen", `${ago(j.last_seen)} on ${j.employer || j.company}'s career site (${j.platform})`);
-  return el("div", { class: "more" }, dl,
-    el("div", { class: "do-row" }, link(j.url, `Open posting at ${j.employer || j.company}`, "go"), markBtn("applied", j.mark === "applied" ? "Marked as applied" : "Mark as applied")),
-    d === undefined ? el("p", {}, "Loading description…") : el("div", { class: "desc", tabindex: "0" }, d || "The description wasn't read in the last scan. Open the posting to see it."),
-    el("div", { class: "do-row" }, el("button", { type: "button", "aria-label": `Collapse ${j.title}`, on: { click: () => collapse(j) } }, "Collapse")));  // so a long description needn't be scrolled back up
+  return dl;
 }
-async function toggle(j) {
-  if (state.open.has(j.id)) state.open.delete(j.id);
-  else {
-    state.open.add(j.id);
-    if (!state.details.has(j.id)) api(`/api/jobs/${j.id}`).then((d) => state.details.set(j.id, d.description), (e) => state.details.set(j.id, e.message)).then(() => swap(j));
-  }
-  swap(j);
+function description(j) {
+  const d = state.details.get(j.id);
+  return d === undefined ? el("p", {}, "Loading description…") : el("div", { class: "desc", tabindex: "0" }, d || "The description wasn't read in the last scan. Open the posting to see it.");
 }
-function collapse(j) {  // fold the job up and bring its title back into view if the description had pushed it off screen
-  toggle(j);
-  const t = document.querySelector(`.job[data-id="${j.id}"]`);
+/* Every posting on a shared card, each with its own link and its own "Mark as applied". */
+function postings(g) {
+  return el("ul", { class: "postings", tabindex: "0", "aria-label": `${g.length} postings` }, ...g.map((j, i) => { const where = j.locations.join("; ") || `Posting ${i + 1}, office not listed`; return el("li", {},
+    el("div", {}, el("b", {}, where), el("small", {}, [j.posted ? `Posted ${postedText(j).toLowerCase()}` : `First found ${ago(j.first_seen).toLowerCase()}`, j.salary, j.active ? "" : "no longer listed"].filter(Boolean).join(", ")), isNew(j) ? el("span", { class: "new" }, "New") : null),
+    el("div", { class: "do-row" }, link(j.url, "Open posting"), applyBtn(j, `Mark as applied, ${where}`), markBtn([j], "hidden", j.mark === "hidden" ? "Unhide" : "Hide", `${j.mark === "hidden" ? "Unhide" : "Hide"}, ${where}`))); }));
+}
+function detail(g) {
+  const j = g[0], many = g.length > 1;
+  return el("div", { class: "more" }, ...(many
+    ? [postings(g), el("h3", {}, "From the first posting above"), facts(j)]
+    : [facts(j), el("div", { class: "do-row" }, link(j.url, `Open posting at ${j.employer || j.company}`, "go"), applyBtn(j))]),
+    description(j),
+    el("div", { class: "do-row" }, el("button", { type: "button", "aria-label": `Collapse ${j.title}`, on: { click: () => collapse(g) } }, "Collapse")));  // so a long description needn't be scrolled back up
+}
+function loadDetails(j, then) { if (!state.details.has(j.id)) api(`/api/jobs/${j.id}`).then((d) => state.details.set(j.id, d.description), (e) => state.details.set(j.id, e.message)).then(then); }
+function toggle(g) {
+  const j = g[0], open = isOpen(g);
+  for (const x of g) if (open) state.open.delete(x.id); else state.open.add(x.id);
+  if (!open) { loadDetails(j, () => swap(j.id)); looked(g); }
+  swap(j.id);
+}
+function collapse(g) {  // fold the job up and bring its title back into view if the description had pushed it off screen
+  toggle(g);
+  const t = document.querySelector(`.job[data-id="${g[0].id}"]`);
   if (t && t.getBoundingClientRect().top < 0) t.scrollIntoView({ block: "start" });
 }
-function swap(j) { const old = document.querySelector(`.job[data-id="${j.id}"]`); if (!old) return; const n = row(j); old.replaceWith(n); n.querySelector(".title").focus({ preventScroll: true }); }
+function swap(id) { const old = document.querySelector(`.job[data-id="${id}"]`), g = state.cards.get(id); if (!old || !g) return; const n = row(g), here = old.contains(document.activeElement); old.replaceWith(n); watch(n); if (here) n.querySelector(".title").focus({ preventScroll: true }); }
+
+/* ---------- new since you last looked ---------- */
+/* A posting stops being new once its card has been on screen for a second. The server remembers that. On this page it keeps
+   its "New" label until you come back after half an hour away, so nothing changes under you while you read. */
+const isNew = (j) => state.fresh.has(j.id);
+const LOOK = 1000, AWAY = 30 * 6e4, timers = new Map();
+let seenQueue = [], seenTimer;
+const eye = new IntersectionObserver((list) => {
+  for (const { target: t, isIntersecting: on } of list) {
+    clearTimeout(timers.get(t)); timers.delete(t);
+    if (on) timers.set(t, setTimeout(() => { timers.delete(t); eye.unobserve(t); if (!document.hidden && t.isConnected) looked(state.cards.get(Number(t.parentElement.dataset.id)) || []); }, LOOK));
+  }
+}, { threshold: 0.5 });
+function watch(li) { const g = state.cards.get(Number(li.dataset.id)); if (g?.some((j) => j.new)) eye.observe(li.querySelector(".line")); }
+function looked(g) {
+  const ids = g.filter((j) => j.new).map((j) => { j.new = false; return j.id; }); if (!ids.length) return;
+  seenQueue.push(...ids); drawNew(); clearTimeout(seenTimer); seenTimer = setTimeout(sendSeen, 1500);
+}
+function sendSeen() {
+  const ids = seenQueue; seenQueue = []; if (!ids.length) return;
+  fetch("/api/seen", { method: "POST", keepalive: true, headers: { "content-type": "application/json", "x-app": "pinpoint" }, body: JSON.stringify({ ids }) })
+    .then((r) => { if (!r.ok) throw 0; }).catch(() => { seenQueue.push(...ids); });  // tried again with the next batch
+}
+/* New jobs in the types of work you have ticked and the part of the world you look in. The other filters don't count. */
+const yours = (j) => j.mark !== "hidden" && (!f.cat.length || j.categories.some((c) => f.cat.includes(c))) && !(usOnly() && j.countries.length && !j.countries.includes("United States"));
+const stillNew = () => state.jobs.filter((j) => j.new && yours(j));
+function drawNew() {
+  const n = stillNew().length;
+  $("#new-n").textContent = n ? `${n.toLocaleString()} new` : ""; $("#seen-all").hidden = !n; $("#seen-all").textContent = `Mark all ${n.toLocaleString()} as seen`;
+}
+async function seenAll() {
+  const ids = stillNew().map((j) => j.id), send = async (seen) => { for (let i = 0; i < ids.length; i += 20000) await api("/api/seen", { ids: ids.slice(i, i + 20000), seen }); };
+  const set = (on) => { const pick = new Set(ids); for (const j of state.jobs) if (pick.has(j.id)) { j.new = on; if (on) state.fresh.add(j.id); else state.fresh.delete(j.id); } drawJobs(); };
+  try { await send(true); set(false); toast(`${plural(ids.length, "job")} marked as seen.`, async () => { try { await send(false); set(true); toast("Undone."); } catch (e) { toast(e.message); } }); } catch (e) { toast(e.message); }
+}
+let leftAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { leftAt = Date.now(); sendSeen(); return; }
+  if (leftAt && Date.now() - leftAt > AWAY) { state.fresh = new Set(state.jobs.filter((j) => j.new).map((j) => j.id)); refresh().catch(() => {}); } else if (!$("#view-jobs").hidden) document.querySelectorAll("#list .job").forEach(watch);
+});
 
 function drawJobs() {
-  const r = results(), companies = new Set(r.map((j) => j.company_id)).size;
+  state.appliedTo = new Set(state.jobs.filter((j) => j.mark === "applied").map(sameJob));
+  const r = results(), companies = new Set(r.map((j) => j.company_id)).size, all = cards(r), shown = all.slice(0, state.shown);
+  state.cards = new Map(shown.map((g) => [g[0].id, g]));
+  const some = all.length < r.length ? `${plural(r.length, "job")}, grouped into ${all.length.toLocaleString()},` : plural(r.length, "job");
   const applied = state.jobs.filter((j) => j.mark === "applied").length; $("#applied-n").textContent = applied ? String(applied) : "";
   const co = state.company != null && state.companies.find((c) => c.id === state.company);
   if (!state.jobs.length) $("#count").replaceChildren();
-  else if (state.company == null) $("#count").replaceChildren(`${plural(r.length, "job")} at ${plural(companies, "company", "companies")}`);
-  else $("#count").replaceChildren(`${plural(r.length, "job")} at ${co ? co.name : "this company"}`,
+  else if (state.company == null) $("#count").replaceChildren(`${some} at ${plural(companies, "company", "companies")}`);
+  else $("#count").replaceChildren(`${some} at ${co ? co.name : "this company"}`,
     el("button", { type: "button", class: "clear-co", title: "Show every company", "aria-label": `Stop showing only ${co ? co.name : "one company"}`, on: { click: () => go("#jobs") } }, "×"));
   $("#heads").hidden = !r.length; $("#age-note").hidden = !f.age;
   drawSorter();
-  $("#list").replaceChildren(...r.slice(0, state.shown).map(row));
-  const left = r.length - state.shown; $("#more").hidden = left <= 0; $("#more").textContent = `Show ${Math.min(left, PAGE)} more`;
+  eye.disconnect(); timers.forEach(clearTimeout); timers.clear();
+  $("#list").replaceChildren(...shown.map(row)); $("#list").childNodes.forEach(watch); drawNew();
+  for (const g of shown) if (isOpen(g)) loadDetails(g[0], () => swap(g[0].id));  // a group can get another first posting while open
+  const left = all.length - state.shown; $("#more").hidden = left <= 0; $("#more").textContent = `Show ${Math.min(left, PAGE)} more`;
   $("#export").disabled = !r.length; $("#export").hidden = !state.jobs.length; document.querySelector(".bar .inline").hidden = !state.jobs.length;
   for (const [id, key, names] of [["#f-mode", "mode", MODES], ["#f-cat", "cat", Object.entries(state.cats)]]) {
     const pool = state.jobs.filter((j) => passes(j, key));
@@ -157,6 +251,7 @@ function drawJobs() {
   if (!r.length) {
     if (state.company != null && !state.jobs.some((j) => j.company_id === state.company))
       e.replaceChildren(el("h2", {}, "No jobs from this company"), el("p", {}, "The last scan found none that match your search terms."), el("button", { type: "button", on: { click: () => go("#jobs") } }, "Show every company"));
+    else if (f.fresh && !state.jobs.some((j) => isNew(j) && yours(j))) e.replaceChildren(el("h2", {}, "Nothing new since you last looked"), el("p", {}, "Jobs found by the next scan show up here."), el("button", { type: "button", on: { click: () => { f.fresh = false; buildFilters(); changed(); } } }, "Show all jobs"));
     else if (state.jobs.length) e.replaceChildren(el("h2", {}, "No jobs match these filters"), el("p", {}, f.mode.length === 1 && f.mode[0] === "remote" ? "Many postings don't say whether they are remote. Tick “Not stated” to see those too." : "Widen the country, date or type of work, or reset the filters."), el("button", { type: "button", on: { click: reset } }, "Reset filters"));
     else if (state.scan.running) e.replaceChildren(el("h2", {}, "Scanning"), el("p", {}, "Jobs appear here as each company is read. You can keep this tab open or come back later."));
     else e.replaceChildren(el("h2", {}, "Welcome to pinpoint"),
@@ -178,24 +273,85 @@ function drawSorter() {
 }
 /* ---------- applied view ---------- */
 const today = () => new Date().toLocaleDateString("en-CA");  // YYYY-MM-DD in local time
+const OUTCOME = [["", "In progress"], ["offer", "Offer"], ["rejected", "Rejected"], ["withdrawn", "Withdrawn"]];
+const QUIET = 14;  // days without an answer before a reminder
+const lastMove = (j) => [j.applied_on, j.followed_up].filter(Boolean).sort().pop();
+const quiet = (j) => !j.outcome && !j.contacted && !j.interview && lastMove(j) && daysOld(lastMove(j)) >= QUIET;
+const APPS = [["all", "All", () => true], ["quiet", `No reply in ${QUIET} days`, quiet], ["going", "In progress", (j) => !j.outcome], ["done", "Finished", (j) => !!j.outcome]];
 function drawApplied() {
-  const list = state.jobs.filter((j) => j.mark === "applied").sort((a, b) => (b.applied_on || "").localeCompare(a.applied_on || "") || a.company.localeCompare(b.company));
-  $("#a-count").textContent = list.length ? plural(list.length, "application") : "";
-  $("#a-empty").hidden = list.length > 0; $("#a-table").hidden = !list.length;
-  $("#a-body").replaceChildren(...list.map((j) => {
-    const when = el("input", { type: "date", max: today(), "aria-label": `Date you applied for ${j.title}` }); when.value = j.applied_on || "";
-    when.addEventListener("change", () => setApp(j, { applied_on: when.value || null }));
-    return el("tr", {}, el("td", {}, link(j.url, j.title, "jt"), el("div", { class: "sub" }, `${j.employer ? `${j.employer}, part of ${j.company}` : j.company}${j.active ? "" : ", no longer listed"}`)),
-      el("td", {}, when), el("td", {}, yesNo(j, "contacted", "Contacted by company")), el("td", {}, yesNo(j, "interview", "Interview")));
-  }));
+  const all = state.jobs.filter((j) => j.mark === "applied").sort((a, b) => (b.applied_on || "").localeCompare(a.applied_on || "") || a.company.localeCompare(b.company));
+  $("#a-count").textContent = all.length ? plural(all.length, "application") : "";
+  $("#a-empty").hidden = all.length > 0; $("#a-table").hidden = !all.length; $("#a-filter").hidden = !all.length;
+  drawAppFilter(all);
+  const list = all.filter(APPS.find((x) => x[0] === state.afilter)[2]);
+  $("#a-body").replaceChildren(...(list.length ? list.flatMap(appRows) : [el("tr", {}, el("td", { colspan: "5" }, "None right now."))]));
+}
+function drawAppFilter(all = state.jobs.filter((j) => j.mark === "applied")) {
+  $("#a-filter").replaceChildren(...APPS.map(([k, label, test]) => el("button", { type: "button", "aria-pressed": String(state.afilter === k), on: { click: () => { state.afilter = k; drawApplied(); } } }, label, " ", el("span", { class: "num" }, String(all.filter(test).length)))));
+}
+/* Under the date: when you followed up, and a reminder once it has been quiet for a while. */
+function moves(j) {
+  return [j.followed_up ? el("div", { class: "sub" }, `Followed up ${day(j.followed_up)}`) : "",
+    quiet(j) ? el("div", { class: "nudge" }, el("span", {}, `No reply in ${daysOld(lastMove(j))} days`), el("button", { type: "button", "aria-label": `I followed up, ${j.title}`, on: { click: async () => { const was = j.followed_up; await setApp(j, { followed_up: today() }); drawApplied(); toast("Follow-up noted.", async () => { await setApp(j, { followed_up: was }); drawApplied(); }); } } }, "I followed up")) : ""];
+}
+function appRows(j) {
+  const open = state.aopen.has(j.id), who = j.employer ? `${j.employer}, part of ${j.company}` : j.company;
+  const when = el("input", { type: "date", max: today(), "aria-label": `Date you applied for ${j.title}` }); when.value = j.applied_on || "";
+  when.addEventListener("change", async () => { await setApp(j, { applied_on: when.value || null }); under.replaceChildren(...moves(j)); drawAppFilter(); });  // not the whole row: the date may still be being typed
+  const under = el("div", {}, ...moves(j));
+  const how = el("select", { "aria-label": `Status, ${j.title}` }, ...OUTCOME.map(([v, t]) => el("option", { value: v }, t))); how.value = j.outcome;
+  how.addEventListener("change", async () => { await setApp(j, { outcome: how.value }); drawApplied(); document.querySelector(`tr[data-app="${j.id}"] select`)?.focus(); });
+  const more = el("button", { type: "button", class: "text", "aria-expanded": String(open), "aria-label": `Notes and description, ${j.title}`, on: { click: () => { if (open) state.aopen.delete(j.id); else state.aopen.add(j.id); drawAppRow(j, true); } } }, open ? "Close notes and description" : "Notes and description");
+  const tr = el("tr", { "data-app": j.id, class: j.outcome === "rejected" || j.outcome === "withdrawn" ? "over" : null },
+    el("td", {}, link(j.url, j.title, "jt"), el("div", { class: "sub" }, `${who}${j.locations.length ? `, ${placeText(j)}` : ""}${j.active ? "" : ", no longer listed"}`),
+      !open && j.notes ? el("div", { class: "sub note" }, j.notes) : null, more),
+    el("td", {}, when, under),
+    el("td", {}, yesNo(j, "contacted", "Contacted by company")), el("td", {}, yesNo(j, "interview", "Interview")), el("td", {}, how));
+  return open ? [tr, appMore(j)] : [tr];
+}
+function drawAppRow(j, focus) {
+  const old = document.querySelector(`tr[data-app="${j.id}"]`); if (!old) return;
+  if (old.nextElementSibling?.classList.contains("appmore")) old.nextElementSibling.remove();
+  j = state.jobs.find((x) => x.id === j.id) || j;
+  const rows = appRows(j); old.replaceWith(...rows); if (focus) rows[0].querySelector("button.text").focus({ preventScroll: true });
+}
+function appMore(j) {
+  const box = el("textarea", { rows: "5", maxlength: "10000", placeholder: "Recruiter, salary, next step, what you sent…" }), said = el("span", { class: "hint", role: "status" });
+  box.value = j.notes;
+  let t;
+  const keep = async () => { clearTimeout(t); if (box.value.trim() === (state.jobs.find((x) => x.id === j.id) || j).notes) return; said.textContent = "Saving…"; said.textContent = (await setApp(j, { notes: box.value.trim() })) ? "Saved" : "Not saved"; };
+  box.addEventListener("input", () => { said.textContent = ""; clearTimeout(t); t = setTimeout(keep, 800); });
+  box.addEventListener("blur", keep);
+  const text = el("div", {}, description(j));
+  loadDetails(j, () => text.replaceChildren(description(j)));
+  return el("tr", { class: "appmore" }, el("td", { colspan: "5" }, el("div", { class: "more" },
+    el("label", { class: "field" }, el("span", {}, "Your notes"), box), said, facts(j), el("h3", {}, "Job description, as saved by this app"), text)));
+}
+/* The copies of your marks the app saves by itself. */
+async function drawBackups() {
+  const box = $("#a-auto");
+  try {
+    const r = await api("/api/marks/backups"), kind = (b) => (b.before === "restore" ? ", before a restore" : b.before ? `, before updating to ${b.before}` : "");
+    const at = (iso) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+    box.replaceChildren(el("summary", {}, r.files.length ? `Automatic backups: last saved ${at(r.files[0].saved_at)}` : "Automatic backups: none yet"),
+      el("p", { class: "hint" }, `A copy is saved by itself when you change something, and before an update or a restore. The last 10 days with changes are kept in ${r.folder}. They are on the same disk as the app, so download a backup now and then too.`),
+      r.files.length ? el("ul", { class: "lists" }, ...r.files.map((b) => el("li", {}, el("span", {}, `${at(b.saved_at)}${kind(b)}`, el("small", {}, `${b.applied} applied, ${b.saved} saved, ${b.hidden} hidden`)),
+        el("button", { type: "button", "aria-label": `Restore the backup from ${at(b.saved_at)}`, on: { click: () => { if (confirm(`Put back your marks from ${at(b.saved_at)}?\n\nJobs in that backup get the marks and answers they had then. Anything you marked since stays.`)) restore({ name: b.name }); } } }, "Restore")))) : "");
+  } catch { /* shown next time */ }
+}
+async function restore(raw) {
+  try {
+    const r = await api("/api/marks/restore", raw); await refresh(); drawApplied(); drawBackups();
+    toast(`Restored: ${plural(r.updated + r.added, "job")}${r.added ? `, ${r.added} of them added back from the backup` : ""}${r.skipped ? `. ${r.skipped} couldn't be read` : ""}.`);
+  } catch (e) { toast(`Not restored. ${e.message}`); }
 }
 /* Two square buttons; the one that holds is highlighted. */
 function yesNo(j, key, label) {
   const group = el("div", { class: "yn", role: "group", "aria-label": `${label}, ${j.title}` });
-  const b = (v, text) => el("button", { type: "button", class: v ? "yes" : "no", "aria-pressed": String(j[key] === v), on: { click: () => {
+  const b = (v, text) => el("button", { type: "button", class: v ? "yes" : "no", "aria-pressed": String(j[key] === v), on: { click: async () => {
     if (j[key] === v) return;
     for (const x of group.children) x.setAttribute("aria-pressed", String(x === group.children[v ? 0 : 1]));
-    setApp(j, { [key]: v });
+    const was = quiet(j); await setApp(j, { [key]: v }); if (was !== quiet(j)) drawApplied();
   } } }, text);
   group.append(b(true, "Yes"), b(false, "No"));
   return group;
@@ -211,15 +367,16 @@ $("#a-restore").addEventListener("click", () => $("#a-file").click());
 $("#a-file").addEventListener("change", async () => {
   const x = $("#a-file").files[0]; $("#a-file").value = ""; if (!x) return;
   try {
-    if (x.size > 5e5) throw new Error("That file is too large to be a backup from this tab.");
+    if (x.size > 3e7) throw new Error("That file is too large to be a backup from this tab.");
     let raw; try { raw = JSON.parse(await x.text()); } catch { throw new Error("That file isn't a backup from this tab."); }
-    const r = await api("/api/marks/restore", raw); await refresh(); drawApplied();
-    toast(`Restored: ${plural(r.updated + r.added, "job")}${r.added ? `, ${r.added} of them added back from the backup` : ""}${r.skipped ? `. ${r.skipped} couldn't be read` : ""}.`);
+    if (!raw || !raw.kind) throw new Error("That file isn't a backup from this tab.");
+    await restore(raw);
   } catch (e) { toast(`Not restored. ${e.message}`); }
 });
 async function setApp(j, change) {
-  const was = Object.fromEntries(Object.keys(change).map((k) => [k, j[k]])); Object.assign(j, change);
-  try { await api(`/api/jobs/${j.id}/application`, change); } catch (e) { Object.assign(j, was); drawApplied(); toast(`Not saved. ${e.message}`); }
+  const was = Object.fromEntries(Object.keys(change).map((k) => [k, j[k]])), put = (x) => { Object.assign(j, x); const now = state.jobs.find((y) => y.id === j.id); if (now) Object.assign(now, x); };  // the list may have been read again since
+  put(change);
+  try { await api(`/api/jobs/${j.id}/application`, change); put(change); return true; } catch (e) { put(was); if (!("notes" in change)) drawApplied(); toast(`Not saved. ${e.message}`); return false; }  // never redraw over a note being typed
 }
 
 const OFF = new Set(["blocked", "robots", "failed", "manual"]);
@@ -247,7 +404,7 @@ function buildFilters() {
   form.country.replaceChildren(el("option", { value: "" }, "Any country"), ...names.map((n) => el("option", { value: n }, n)));
   for (const k of ["q", "place", "country", "age", "mark"]) form[k].value = f[k];
   form.country.closest("label").hidden = usOnly(); $("#region-note").hidden = !usOnly();
-  if (state.newFrom == null) f.fresh = false; form.fresh.checked = f.fresh; form.fresh.closest("label").hidden = state.newFrom == null; if (!["new", "old", "found", "company"].includes(f.sort)) f.sort = "new"; $("#sort").value = f.sort;
+  form.fresh.checked = f.fresh; form.group.checked = f.group; if (!["new", "old", "found", "company"].includes(f.sort)) f.sort = "new"; $("#sort").value = f.sort;
 }
 let searchSeq = 0;
 async function textSearch() {
@@ -549,7 +706,9 @@ async function poll() {
 }
 async function refresh() {
   const [a, b, c, d, g] = await Promise.all([api("/api/jobs"), api("/api/companies"), api("/api/schedule"), api("/api/lists"), api("/api/general")]);
-  state.schedule = c; state.lists = d.lists; state.general = g; state.jobs = a.jobs; syncCats(a.categories); state.last = a.last_scan; state.newFrom = a.new_from; state.companies = b.companies.sort((x, y) => x.name.localeCompare(y.name)); drawScope();
+  state.schedule = c; state.lists = d.lists; state.general = g; state.jobs = a.jobs; syncCats(a.categories); state.last = a.last_scan;
+  const waiting = new Set(seenQueue); for (const j of state.jobs) { if (waiting.has(j.id)) j.new = false; if (j.new) state.fresh.add(j.id); }
+  state.companies = b.companies.sort((x, y) => x.name.localeCompare(y.name)); drawScope();
   if (document.activeElement?.form !== $("#f")) buildFilters();
   drawJobs(); if (!$("#view-companies").hidden) drawCompanies(); if (!$("#view-settings").hidden && !$("#set-companies").contains(document.activeElement)) drawImport();
   if (!$("#view-applied").hidden && !$("#view-applied").contains(document.activeElement)) drawApplied();
@@ -570,7 +729,7 @@ function route() {
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 function show(view) {
   for (const v of VIEWS) { const on = v === view, tab = document.querySelector(`[data-view="${v}"]`); $(`#view-${v}`).hidden = !on; if (on) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current"); }
-  if (view === "companies") drawCompanies(); else if (view === "settings") { openSettings(); drawSchedule(); drawLists(); drawGeneral(); drawImport(); } else if (view === "applied") drawApplied(); else drawJobs();
+  if (view === "companies") drawCompanies(); else if (view === "settings") { openSettings(); drawSchedule(); drawLists(); drawGeneral(); drawImport(); } else if (view === "applied") { drawApplied(); drawBackups(); } else drawJobs();
 }
 
 /* ---------- wiring ---------- */
@@ -581,6 +740,8 @@ $("#scan-go").addEventListener("click", () => { const v = $("#scope").value; if 
 $("#scan-stop").addEventListener("click", async () => { try { await api("/api/scan/stop", {}); } catch (e) { toast(e.message); } });
 $("#more").addEventListener("click", () => { state.shown += PAGE; drawJobs(); });
 $("#reset").addEventListener("click", reset);
+$("#seen-all").addEventListener("click", seenAll);
+addEventListener("pagehide", sendSeen);
 $("#sort").addEventListener("change", (e) => { f.sort = e.target.value; changed(); });
 $("#sort-date").addEventListener("click", () => { f.sort = f.sort === "new" ? "old" : "new"; $("#sort").value = f.sort; changed(); });
 $("#c-q").addEventListener("input", drawCompanies);
@@ -589,7 +750,7 @@ $("#f").addEventListener("submit", (e) => e.preventDefault());
 let typing;
 $("#f").addEventListener("input", (e) => {
   const n = e.target.name; if (!n) return;
-  f[n] = n === "fresh" ? e.target.checked : e.target.value; changed();
+  f[n] = e.target.type === "checkbox" ? e.target.checked : e.target.value; changed();
   if (n === "q") { clearTimeout(typing); typing = setTimeout(textSearch, 250); }
 });
 $("#export").addEventListener("click", async () => {
