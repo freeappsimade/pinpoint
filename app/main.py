@@ -228,8 +228,14 @@ async def application(req: Request):
 
 # ---------------------------------------------------------------- search links and where to look
 
-REGIONS = ("us", "world")  # USA only, or the whole world
-GENERAL = {"region": "us", "links": [{"label": "Vulnerability", "term": "vulnerability management"}, {"label": "AppSec", "term": "application security"},
+AREAS = {  # where to look: any mix of these, or none of them for the whole world. Countries are spelled as in classify.py
+    "us": ["United States"],
+    "ca": ["Canada"],
+    "eu": ["Austria", "Belgium", "Bulgaria", "Croatia", "Cyprus", "Czechia", "Denmark", "Estonia", "Finland", "France", "Germany", "Greece",
+           "Hungary", "Iceland", "Ireland", "Italy", "Latvia", "Lithuania", "Luxembourg", "Malta", "Moldova", "Netherlands", "North Macedonia",
+           "Norway", "Poland", "Portugal", "Romania", "Serbia", "Slovakia", "Slovenia", "Spain", "Sweden", "Switzerland", "Ukraine", "United Kingdom"],
+}
+GENERAL = {"region": ["us"], "links": [{"label": "Vulnerability", "term": "vulnerability management"}, {"label": "AppSec", "term": "application security"},
                      {"label": "GRC", "term": "governance risk compliance"}]}
 LINK_LIMIT, LABEL_LIMIT, TERM_LIMIT = 8, 20, 60
 
@@ -238,12 +244,14 @@ def general() -> dict:
     """Where to look for jobs, and the searches each company gets a link to on the Companies tab."""
     with store.db() as con:
         saved = store.pref(con, "general", {})
-    return {"region": saved["region"] if saved.get("region") in REGIONS else GENERAL["region"],
+    region = saved.get("region")
+    region = {"us": ["us"], "world": []}.get(region) if isinstance(region, str) else region  # saved before 1.4.0, when it was one or the other
+    return {"region": [a for a in AREAS if a in region] if isinstance(region, list) else GENERAL["region"],
             "links": saved["links"] if isinstance(saved.get("links"), list) else GENERAL["links"]}  # an older save also held an app name: ignored
 
 
 def general_get(_req: Request):
-    return JSONResponse({**general(), "defaults": GENERAL})
+    return JSONResponse({**general(), "defaults": GENERAL, "areas": AREAS})
 
 
 async def general_set(req: Request):
@@ -251,8 +259,8 @@ async def general_set(req: Request):
     tidy = lambda v: re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]+", " ", v)).strip() if isinstance(v, str) else None  # noqa: E731
     now = general()
     region, links = d.get("region", now["region"]), d.get("links", now["links"])
-    if region not in REGIONS:
-        raise HTTPException(400, "Choose USA only or the whole world")
+    if not isinstance(region, list) or not all(isinstance(a, str) and a in AREAS for a in region):
+        raise HTTPException(400, "Choose from the USA, Canada and Europe, or none of them for the whole world")
     if not isinstance(links, list) or len(links) > LINK_LIMIT:
         raise HTTPException(400, f"Use up to {LINK_LIMIT} search links")
     out, seen = [], set()
@@ -268,7 +276,7 @@ async def general_set(req: Request):
         out.append({"label": label, "term": term})
     with store.db() as con:
         store.set_pref(con, "general", {"region": region, "links": out})
-    return JSONResponse({**general(), "defaults": GENERAL})
+    return JSONResponse({**general(), "defaults": GENERAL, "areas": AREAS})
 
 
 async def reset_all(req: Request):

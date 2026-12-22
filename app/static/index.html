@@ -40,7 +40,7 @@
         <a href="#settings" class="aside-link">Change what gets searched and kept</a>
         <label class="field"><span>Office in</span><input type="search" name="place" placeholder="City or state" autocomplete="off"></label>
         <label class="field"><span>Country</span><select name="country"></select></label>
-        <p class="hint under" id="region-note" hidden>Showing jobs in the USA, and jobs that don't say where they are. <a href="#settings">Change to the whole world</a></p>
+        <p class="hint under" id="region-note" hidden>Showing jobs in <span id="region-text-jobs">the USA</span>, and jobs that don't say where they are. <a href="#settings">Change where to look</a></p>
         <label class="field"><span>Date posted</span><select name="age">
           <option value="">Any time</option><option value="7">Past 7 days</option><option value="14">Past 14 days</option><option value="30">Past 30 days</option></select></label>
         <p class="hint under" id="age-note" hidden>Jobs with no posting date count from the day this app first found them.</p>
@@ -125,7 +125,7 @@
     </section>
     <section aria-labelledby="h-region">
       <h2 id="h-region">Where to look</h2>
-      <p class="lead">Which jobs the Jobs tab lists. Scans still read every posting, so switching shows the others straight away.</p>
+      <p class="lead">Which jobs the Jobs tab lists. Choose one area or several. Scans still read every posting, so switching shows the others straight away.</p>
       <div id="set-region" class="seg sched" role="group" aria-label="Where to look"></div>
       <p id="region-text" class="hint" role="status"></p>
     </section>
@@ -202,7 +202,7 @@
     <ul class="plain-list">
       <li>Search terms, types of work, titles to throw out and the advanced options. Any unsaved edits are discarded. The current version stays under “Earlier versions”, so you can load it again.</li>
       <li>Scan schedule: back to Manually.</li>
-      <li>Where to look: back to USA only. Search links: back to the defaults.</li>
+      <li>Where to look: back to the USA. Search links: back to the defaults.</li>
     </ul>
     <label class="check"><input type="checkbox" id="reset-lists"><span>Also delete my scan lists<small>These can't be brought back.</small></span></label>
     <p>Your jobs, applications, saved and hidden marks, companies you added, and companies you left out of scans are not changed.</p>

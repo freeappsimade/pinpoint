@@ -61,16 +61,20 @@ const postedText = (j) => (!j.posted ? "No date given" : j.posted_over ? `Over $
 const plural = (n, one, many = one + "s") => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
 /* ---------- filtering ---------- */
-const usOnly = () => (state.general?.region || "us") === "us";
+/* Where to look (Search settings): the countries of the chosen areas, or null for the whole world. */
+const lookIn = () => { const g = state.general; return !g ? ["United States"] : g.region.length ? g.region.flatMap((a) => g.areas[a]) : null; };
+/* Jobs known to be elsewhere are left out. The ones that don't say where they are stay. */
+const inArea = (j) => { const at = lookIn(); return !at || !j.countries.length || j.countries.some((c) => at.includes(c)); };
+const AREA = { us: "the USA", ca: "Canada", eu: "Europe" };
+const areaText = () => new Intl.ListFormat("en-GB").format(state.general.region.map((a) => AREA[a]));  // "the USA, Canada and Europe"
 function passes(j, skip) {
   if (state.company != null && j.company_id !== state.company) return false;  // opened from a company's name on the Companies tab
   const out = { "": ["hidden"], open: ["hidden", "applied"] }[f.mark];  // "Everything except..." choices; the others show one kind of mark
   if (out ? out.includes(j.mark) : j.mark !== f.mark) return false;
-  // USA only (Search settings): drop jobs known to be elsewhere, keep the ones that don't say where they are
-  if (usOnly() && j.countries.length && !j.countries.includes("United States")) return false;
+  if (!inArea(j)) return false;
   if (skip !== "mode" && f.mode.length && !f.mode.includes(j.mode)) return false;
   if (skip !== "cat" && f.cat.length && !j.categories.some((c) => f.cat.includes(c))) return false;
-  if (skip !== "country" && !usOnly() && f.country && j.countries.length && !j.countries.includes(f.country)) return false;
+  if (skip !== "country" && f.country && j.countries.length && !j.countries.includes(f.country)) return false;
   if (f.place && !j.locations.some((l) => l.toLowerCase().includes(f.place.trim().toLowerCase()))) return false;
   if (f.fresh && !isNew(j)) return false;
   if (f.age) { const d = j.posted || j.first_seen; if (j.posted_over && daysOld(d) >= Number(f.age)) return false; if (Date.now() - new Date(d) > (Number(f.age) + 1) * DAY) return false; }
@@ -86,10 +90,17 @@ function results() {
 
 /* ---------- jobs view ---------- */
 const catText = (j) => j.categories.map((c) => state.cats[c] || c).join("; ");
+/* A posting's offices, with the ones in the areas you look in first. */
+function offices(j) {
+  const at = lookIn(); if (!at || j.locations.length < 2) return j.locations;
+  const country = (l) => j.countries.find((c) => l === c || l.endsWith(`, ${c}`)) || "United States";  // only American offices are shown without their country
+  return [...j.locations.filter((l) => at.includes(country(l))), ...j.locations.filter((l) => !at.includes(country(l)))];
+}
 function placeText(j) {
-  if (j.mode === "remote") return j.locations.length ? `Based in ${j.locations[0]}${j.locations.length > 1 ? ` or ${j.locations.length - 1} more` : ""}` : "No office listed";
+  const at = offices(j);
+  if (j.mode === "remote") return j.locations.length ? `Based in ${at[0]}${j.locations.length > 1 ? ` or ${j.locations.length - 1} more` : ""}` : "No office listed";
   if (!j.locations.length) return "Office not listed";
-  return j.locations.length > 2 ? `${j.locations.slice(0, 2).join("; ")} and ${j.locations.length - 2} more` : j.locations.join("; ");
+  return j.locations.length > 2 ? `${at.slice(0, 2).join("; ")} and ${j.locations.length - 2} more` : at.join("; ");
 }
 /* Postings with the same title at the same employer, in the same work mode and with the same mark, share one card. */
 const sameJob = (j) => `${j.company_id}|${j.employer || ""}|${j.title.toLowerCase().replace(/\s+/g, " ").trim()}`;
@@ -216,7 +227,7 @@ function sendSeen() {
     .then((r) => { if (!r.ok) throw 0; }).catch(() => { seenQueue.push(...ids); });  // tried again with the next batch
 }
 /* New jobs in the types of work you have ticked and the part of the world you look in. The other filters don't count. */
-const yours = (j) => j.mark !== "hidden" && (!f.cat.length || j.categories.some((c) => f.cat.includes(c))) && !(usOnly() && j.countries.length && !j.countries.includes("United States"));
+const yours = (j) => j.mark !== "hidden" && (!f.cat.length || j.categories.some((c) => f.cat.includes(c))) && inArea(j);
 const stillNew = () => state.jobs.filter((j) => j.new && yours(j));
 function drawNew() {
   const n = stillNew().length;
@@ -408,11 +419,13 @@ function buildFilters() {
   mk("#f-mode", "mode", MODES); mk("#f-cat", "cat", Object.entries(state.cats));
   const form = $("#f"), tally = {};
   for (const j of state.jobs) for (const c of j.countries) tally[c] = (tally[c] || 0) + 1;
-  const names = [...new Set(["United States", ...Object.keys(tally).sort((a, b) => tally[b] - tally[a])])];
+  const at = lookIn(), names = [...new Set(["United States", ...Object.keys(tally).sort((a, b) => tally[b] - tally[a])])].filter((n) => !at || at.includes(n));
+  if (f.country && at && !at.includes(f.country)) f.country = "";
   if (f.country && !names.includes(f.country)) names.push(f.country);
   form.country.replaceChildren(el("option", { value: "" }, "Any country"), ...names.map((n) => el("option", { value: n }, n)));
   for (const k of ["q", "place", "country", "age", "mark"]) form[k].value = f[k];
-  form.country.closest("label").hidden = usOnly(); $("#region-note").hidden = !usOnly();
+  form.country.closest("label").hidden = at?.length === 1; $("#region-note").hidden = !at;
+  if (state.general?.region.length) $("#region-text-jobs").textContent = areaText();
   form.fresh.checked = f.fresh; form.group.checked = f.group; if (!["new", "old", "found", "company"].includes(f.sort)) f.sort = "new"; $("#sort").value = f.sort;
 }
 let searchSeq = 0;
@@ -589,20 +602,25 @@ async function removeCompany(c) {
 }
 /* ---------- search links ---------- */
 const genTyped = { label: "", term: "" };
-const REGION = { us: "USA only", world: "Whole world" };
+const REGION = { us: "USA", ca: "Canada", eu: "Europe", world: "Whole world" };
 function drawRegion() {
   const g = state.general; if (!g) return;
-  $("#set-region").replaceChildren(...Object.entries(REGION).map(([k, label]) => el("button", { type: "button", "aria-pressed": String(g.region === k), on: { click: () => setRegion(k) } }, label)));
-  $("#region-text").textContent = g.region === "us"
-    ? "Jobs with every office outside the US are left out. Jobs that don't say where they are stay in, so you can judge them."
+  const focused = document.activeElement?.closest("#set-region button")?.dataset.k;
+  $("#set-region").replaceChildren(...Object.entries(REGION).map(([k, label]) => el("button", { type: "button", "data-k": k, "aria-pressed": String(k === "world" ? !g.region.length : g.region.includes(k)), on: { click: () => setRegion(k) } }, label)));
+  if (focused) $(`#set-region [data-k="${focused}"]`).focus();
+  $("#region-text").textContent = g.region.length
+    ? `Jobs with no office in ${new Intl.ListFormat("en-GB", { type: "disjunction" }).format(g.region.map((a) => AREA[a]))} are left out. Jobs that don't say where they are stay in, so you can judge them.${g.region.includes("eu") ? " Europe is the EU, the UK, Switzerland, Norway, Iceland, Ukraine, Moldova, Serbia and North Macedonia." : ""}`
     : "Every job is listed. The Country filter on the Jobs tab narrows it down.";
 }
-async function setRegion(region) {
-  try {
-    state.general = await api("/api/general", { region });
-    f.country = ""; save("filters", f);
-    drawRegion(); buildFilters(); drawJobs(); toast(region === "us" ? "Showing jobs in the USA." : "Showing jobs from the whole world.");
-  } catch (e) { toast(`Not changed. ${e.message}`); }
+/* Each area switches on or off. Whole world, or switching the last one off, clears them all. One save at a time, so quick clicks add up. */
+let regionSave = Promise.resolve();
+function setRegion(k) {
+  regionSave = regionSave.then(async () => {
+    const was = state.general.region;
+    state.general = await api("/api/general", { region: k === "world" ? [] : was.includes(k) ? was.filter((a) => a !== k) : [...was, k] });
+    drawRegion(); buildFilters(); save("filters", f); drawJobs();
+    toast(state.general.region.length ? `Showing jobs in ${areaText()}.` : "Showing jobs from the whole world.");
+  }).catch((e) => toast(`Not changed. ${e.message}`));
 }
 function drawGeneral() {
   const g = state.general; if (!g) return;

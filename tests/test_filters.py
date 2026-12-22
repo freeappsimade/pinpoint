@@ -727,7 +727,7 @@ def test_search_links(api):
                 {"links": [{"label": "RN", "term": "nurse"}, {"label": "rn", "term": "rn"}]}, {"links": [{"label": f"L{i}", "term": "nurse"} for i in range(9)]}):
         assert post(bad).status_code == 400, bad
     r = post({"name": "ignored", "links": [{"label": " RN ", "term": "registered   nurse"}]}).json()
-    assert r == {"region": "us", "links": [{"label": "RN", "term": "registered nurse"}], "defaults": main.GENERAL}
+    assert r == {"region": ["us"], "links": [{"label": "RN", "term": "registered nurse"}], "defaults": main.GENERAL, "areas": main.AREAS}
     assert main.links_for(co_, {}) == [{"label": "Job board", "url": "https://acme.wd5.myworkdayjobs.com/Careers?q=registered%20nurse"}]  # one link reads as the board
     assert "registered" in next(c for c in api.get("/api/companies").json()["companies"] if c["links"])["links"][0]["url"]
     post({"links": []})  # no links: a plain web search for the company's careers
@@ -738,17 +738,31 @@ def test_search_links(api):
 
 
 def test_where_to_look(api):
-    """USA only or the whole world. It's kept with the search links, and changing one leaves the other alone."""
+    """Any mix of the USA, Canada and Europe, or none for the whole world. It's kept with the search links, and
+    changing one leaves the other alone."""
     post = lambda j: api.post("/api/general", json=j, headers=H)  # noqa: E731
-    assert api.get("/api/general").json()["region"] == "us"
-    for bad in ({"region": "eu"}, {"region": None}, {"region": ["us"]}):
+    region = lambda: api.get("/api/general").json()["region"]  # noqa: E731
+    assert region() == ["us"]
+    for bad in ({"region": "eu"}, {"region": None}, {"region": ["mars"]}, {"region": ["us", ["ca"]]}, {"region": {"us": 1}}):
         assert post(bad).status_code == 400, bad
-    assert post({"region": "world"}).json()["region"] == "world"
-    assert post({"links": []}).json() == {"region": "world", "links": [], "defaults": main.GENERAL}
-    assert post({"region": "us"}).json()["links"] == []
-    post({"region": "world"})
+    assert post({"region": ["eu", "ca", "eu"]}).json()["region"] == ["ca", "eu"]
+    assert post({"region": []}).json()["region"] == []
+    assert post({"links": []}).json() == {"region": [], "links": [], "defaults": main.GENERAL, "areas": main.AREAS}
+    assert post({"region": ["us"]}).json()["links"] == []
+    post({"region": ["eu"]})
     api.post("/api/settings/reset", json={"lists": False}, headers=H)
-    assert api.get("/api/general").json()["region"] == "us"
+    assert region() == ["us"]
+    for old, now in (("us", ["us"]), ("world", []), ("moon", ["us"])):  # a choice saved before 1.4.0 still counts
+        with store.db() as con:
+            store.set_pref(con, "general", {"region": old, "links": []})
+        assert region() == now
+
+
+def test_areas_use_the_country_names_jobs_get():
+    from app.classify import COUNTRIES, ISO2, parse_locations
+    assert set(main.AREAS["ca"] + main.AREAS["eu"]) <= set(COUNTRIES.values()) | set(ISO2.values())
+    for place, area in (("Austin, TX", "us"), ("Toronto, ON", "ca"), ("Ontario, CA", "us"), ("Dublin", "eu"), ("Leeds, England", "eu"), ("Munich, DE", "eu")):
+        assert set(parse_locations([place])[1]) <= set(main.AREAS[area]) and parse_locations([place])[1], place
 
 
 def test_reset_all_settings(api):

@@ -1,2 +1,2 @@
 """pinpoint: scans the career sites of large US companies, and any you add, for the jobs you choose."""
-__version__ = "1.3.0"
+__version__ = "1.4.0"
