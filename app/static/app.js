@@ -4,7 +4,7 @@ const MODES = [["remote", "Remote"], ["hybrid", "Hybrid"], ["onsite", "On-site"]
 const MODE = Object.fromEntries(MODES);
 const PAGE = 60;
 const DEFAULTS = { q: "", mode: [], cat: [], place: "", country: "", age: "", mark: "", fresh: false, group: true, sort: "new" };
-const state = { jobs: [], cats: {}, last: null, companies: [], company: null, shown: PAGE, open: new Set(), details: new Map(), cfilter: "all", scan: { running: false }, cards: new Map(), fresh: new Set(), appliedTo: new Set(), goneAfter: 5, afilter: "all", aopen: new Set() };
+const state = { jobs: [], cats: {}, last: null, companies: [], company: null, shown: PAGE, open: new Set(), details: new Map(), cfilter: "all", scan: { running: false }, cards: new Map(), fresh: new Set(), appliedTo: new Set(), goneAfter: 5, afilter: "all", ahits: new Map(), aopen: new Set() };
 let f = { ...DEFAULTS, ...load("filters", {}) };
 const VIEWS = ["jobs", "applied", "companies", "settings"];
 
@@ -297,15 +297,32 @@ const QUIET = 14;  // days without an answer before a reminder
 const lastMove = (j) => [j.applied_on, j.followed_up].filter(Boolean).sort().pop();
 const quiet = (j) => !j.outcome && !j.contacted && !j.interview && lastMove(j) && daysOld(lastMove(j)) >= QUIET;
 const APPS = [["all", "All", () => true], ["quiet", `No reply in ${QUIET} days`, quiet], ["going", "In progress", (j) => !j.outcome], ["done", "Finished", (j) => !!j.outcome]];
-function drawApplied() {
-  const all = state.jobs.filter((j) => j.mark === "applied").sort((a, b) => (b.applied_on || "").localeCompare(a.applied_on || "") || a.company.localeCompare(b.company));
-  $("#a-count").textContent = all.length ? plural(all.length, "application") : "";
-  $("#a-empty").hidden = all.length > 0; $("#a-table").hidden = !all.length; $("#a-filter").hidden = !all.length;
-  drawAppFilter(all);
-  const list = all.filter(APPS.find((x) => x[0] === state.afilter)[2]);
-  $("#a-body").replaceChildren(...(list.length ? list.flatMap(appRows) : [el("tr", {}, el("td", { colspan: "5" }, "None right now."))]));
+/* The search box: every word has to be in the title, company, offices or notes, or in the saved description, which the app looks up. */
+const appWords = () => $("#a-q").value.toLowerCase().split(/\s+/).filter(Boolean);
+const applications = () => state.jobs.filter((j) => j.mark === "applied");
+function findIn(list) {
+  const words = appWords(); if (!words.length) return list;
+  return list.filter((j) => { const hay = `${j.title} ${j.company} ${j.employer || ""} ${j.locations.join(" ")} ${j.notes}`.toLowerCase(); return words.every((w) => hay.includes(w) || state.ahits.get(w)?.has(j.id)); });
 }
-function drawAppFilter(all = state.jobs.filter((j) => j.mark === "applied")) {
+let appSeq = 0;
+async function findApps() {
+  const seq = ++appSeq, words = [...new Set(appWords())].filter((w) => w.length >= 3);
+  if (!words.length) return;
+  const hits = await Promise.all(words.map(async (w) => {
+    try { return [w, new Set((await api(`/api/search?applied=1&q=${encodeURIComponent(w)}`)).ids)]; } catch { return [w, new Set()]; }  // everything but the description is still searched
+  }));
+  if (seq === appSeq) { state.ahits = new Map(hits); drawApplied(); }
+}
+function drawApplied() {
+  const all = applications().sort((a, b) => (b.applied_on || "").localeCompare(a.applied_on || "") || a.company.localeCompare(b.company));
+  const q = $("#a-q").value.trim(), match = findIn(all), list = match.filter(APPS.find((x) => x[0] === state.afilter)[2]);
+  $("#a-count").textContent = !all.length ? "" : q ? `${match.length.toLocaleString()} of ${plural(all.length, "application")}` : plural(all.length, "application");
+  $("#a-empty").hidden = all.length > 0; $("#a-table").hidden = $("#a-tools").hidden = !all.length;
+  drawAppFilter(match);
+  $("#a-body").replaceChildren(...(list.length ? list.flatMap(appRows) : [el("tr", {}, el("td", { colspan: "5" }, ...(!q ? ["None right now."] : appWords().some((w) => w.length >= 3 && !state.ahits.has(w)) ? ["Looking in the descriptions…"] :
+    [match.length ? `Nothing under this filter matches “${q}”. ` : `No application matches “${q}”. `, el("button", { type: "button", class: "text", on: { click: () => { $("#a-q").value = ""; drawApplied(); $("#a-q").focus(); } } }, "Clear the search")])))]));
+}
+function drawAppFilter(all = findIn(applications())) {
   $("#a-filter").replaceChildren(...APPS.map(([k, label, test]) => el("button", { type: "button", "aria-pressed": String(state.afilter === k), on: { click: () => { state.afilter = k; drawApplied(); } } }, label, " ", el("span", { class: "num" }, String(all.filter(test).length)))));
 }
 /* Under the date: when you followed up, and a reminder once it has been quiet for a while. */
@@ -360,7 +377,7 @@ async function drawBackups() {
 }
 async function restore(raw) {
   try {
-    const r = await api("/api/marks/restore", raw); await refresh(); drawApplied(); drawBackups();
+    const r = await api("/api/marks/restore", raw); await refresh(); drawApplied(); findApps(); drawBackups();
     toast(`Restored: ${plural(r.updated + r.added, "job")}${r.added ? `, ${r.added} of them added back from the backup` : ""}${r.skipped ? `. ${r.skipped} couldn't be read` : ""}.`);
   } catch (e) { toast(`Not restored. ${e.message}`); }
 }
@@ -799,7 +816,7 @@ function route() {
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 function show(view) {
   for (const v of VIEWS) { const on = v === view, tab = document.querySelector(`[data-view="${v}"]`); $(`#view-${v}`).hidden = !on; if (on) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current"); }
-  if (view === "companies") drawCompanies(); else if (view === "settings") { openSettings(); drawSchedule(); drawLists(); drawGeneral(); drawImport(); } else if (view === "applied") { drawApplied(); drawBackups(); } else drawJobs();
+  if (view === "companies") drawCompanies(); else if (view === "settings") { openSettings(); drawSchedule(); drawLists(); drawGeneral(); drawImport(); } else if (view === "applied") { drawApplied(); findApps(); drawBackups(); } else drawJobs();
 }
 
 /* ---------- wiring ---------- */
@@ -815,6 +832,8 @@ addEventListener("pagehide", sendSeen);
 $("#sort").addEventListener("change", (e) => { f.sort = e.target.value; changed(); });
 $("#sort-date").addEventListener("click", () => { f.sort = f.sort === "new" ? "old" : "new"; $("#sort").value = f.sort; changed(); });
 $("#c-q").addEventListener("input", drawCompanies);
+let appTyping;
+$("#a-q").addEventListener("input", () => { drawApplied(); clearTimeout(appTyping); appTyping = setTimeout(findApps, 250); });
 $("#c-group").addEventListener("change", drawCompanies);
 $("#f").addEventListener("submit", (e) => e.preventDefault());
 let typing;

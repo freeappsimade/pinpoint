@@ -81,7 +81,10 @@
   </div>
   <p class="hint a-note">Your applications are saved in this app's data folder, and updating the app doesn't change them. A backup covers everything you've applied to, saved or hidden, with your notes.</p>
   <details id="a-auto" class="auto"></details>
-  <div class="seg a-filter" id="a-filter" role="group" aria-label="Filter applications" hidden></div>
+  <div class="bar" id="a-tools" hidden>
+    <div class="seg" id="a-filter" role="group" aria-label="Filter applications"></div>
+    <label class="inline"><span>Find</span><input type="search" id="a-q" autocomplete="off" maxlength="100" placeholder="Title, company, notes or description"></label>
+  </div>
   <div class="scroll" id="a-table"><table>
     <thead><tr><th>Job</th><th>Date applied</th><th>Contacted by company</th><th>Interview</th><th>Status</th></tr></thead>
     <tbody id="a-body"></tbody>

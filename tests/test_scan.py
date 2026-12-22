@@ -215,6 +215,17 @@ def test_api_search(api):
     assert api.get("/api/search", params={"q": "100%_"}).json()["ids"] == []
 
 
+def test_api_search_only_applied(api):
+    """The Applied tab searches descriptions too, but only those of jobs you applied to."""
+    seed()
+    find = lambda **p: api.get("/api/search", params={"q": "grc", **p}).json()["ids"]  # noqa: E731
+    i = find()[0]
+    assert find(applied="1") == []
+    assert api.post(f"/api/jobs/{i}/mark", json={"mark": "applied"}, headers=H).status_code == 200
+    assert find(applied="1") == [i] and i in find()
+    assert find(applied="1", q="nosuchword") == []
+
+
 def test_api_companies(api):
     c = api.get("/api/companies").json()["companies"]
     assert len(c) == 718 and all(x["links"] and all(l["url"].startswith("https://") for l in x["links"]) for x in c)

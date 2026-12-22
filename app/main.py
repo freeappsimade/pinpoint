@@ -123,12 +123,12 @@ async def seen(req: Request):
 
 
 def search(req: Request):
-    """Ids of postings whose title or description holds every word."""
+    """Ids of postings whose title or description holds every word. With applied=1, only among jobs you applied to."""
     words = req.query_params.get("q", "").split()[:8]
     if not words:
         return JSONResponse({"ids": []})
     esc = [w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for w in words]
-    where = " AND ".join("(title || ' ' || description) LIKE ? ESCAPE '\\'" for _ in esc)
+    where = ("mark='applied' AND " if req.query_params.get("applied") == "1" else "") + " AND ".join("(title || ' ' || description) LIKE ? ESCAPE '\\'" for _ in esc)
     with store.db() as con:
         return JSONResponse({"ids": [r[0] for r in con.execute(f"SELECT id FROM jobs WHERE {where}", [f"%{w}%" for w in esc])]})
 

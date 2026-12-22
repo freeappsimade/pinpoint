@@ -232,7 +232,7 @@ table.imp { min-width: 36rem; } td.grp { color: var(--soft); white-space: nowrap
 
 /* Applied tab: status, reminders, notes, automatic backups */
 .auto { margin: 0 0 1rem; max-width: 52rem; } .auto summary { cursor: pointer; font-weight: 600; } .auto .hint { margin: 0.4rem 0 0.6rem; } .auto small { display: block; color: var(--soft); font-size: 0.92rem; }
-.a-filter { margin-bottom: 0.8rem; }
+#a-tools label { flex: 0 1 25rem; } #a-q { flex: 1; min-width: 0; }
 .nudge { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; margin-top: 0.4rem; color: var(--hybrid); font-weight: 650; font-size: 0.94rem; } .nudge button { min-height: 1.8rem; padding: 0.1rem 0.6rem; font-size: 0.92rem; }
 tr.over .jt, tr.over .sub { opacity: 0.6; }
 td .note { color: var(--ink); white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 0.2rem 0; }
