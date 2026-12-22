@@ -473,6 +473,73 @@ async def sitemap(c: Client, src, terms, cap) -> Found:
     return found
 
 
+# ---------------------------------------------------------------- a plain page of links to job pages
+
+LINK_PAGES = 20
+_JOBLINK = re.compile(r"(?i)job-?_?details?\b|[?&](?:jo_?num|job_?id|job_?no|req(?:uisition)?_?id|vacancy_?id)=\w*\d")
+_NOT_TITLE = re.compile(r"(?i)^(?:job details?|details?|view(?: job| details?| more)*|apply(?: now| online| here)?|read more|learn more|more(?: info)?|share|save(?: job)?|see (?:job|more|details?)|(?:next|prev(?:ious)?)(?: page)?\s*[›»>‹«<]*)$")
+
+
+def is_job_page(url: str) -> bool:
+    p = urlsplit(url)
+    return bool(_JOBLINK.search(url) or _JOBPATH.search(p.path) and re.search(r"\d{4,}", p.path))
+
+
+def job_links(page: str, url: str) -> dict[str, str]:
+    """{address: title} for links on this page that lead to single postings on the same site."""
+    out: dict[str, str] = {}
+    host, seen_at = urlsplit(url).netloc.lower(), url.split("#")[0]
+    for m in re.finditer(r"(?is)<a\b[^>]*?href\s*=\s*[\"']([^\"'#]+)[\"'][^>]*>(.*?)</a>", page):
+        href, inner = urljoin(url, clean(m.group(1))), m.group(2)
+        p = urlsplit(href)
+        if p.scheme != "https" or p.netloc.lower() != host or href == seen_at:
+            continue
+        if not is_job_page(href):
+            continue
+        head = re.search(r"(?is)<h[1-6]\b[^>]*>(.*?)</h[1-6]>", inner)  # a whole card can be one link: its heading is the title
+        title = one_line(head.group(1) if head else inner)
+        if not title or len(title) > 160 or _NOT_TITLE.match(title) or not re.search(r"[A-Za-z]{3}", title):
+            continue
+        out.setdefault(href, title)
+    return out
+
+
+def next_page(page: str, url: str) -> str | None:
+    for m in re.finditer(r"(?is)<(?:a|link)\b([^>]*)>([^<]{0,20})", page):
+        href = re.search(r"(?i)href\s*=\s*[\"']([^\"'#]+)[\"']", m.group(1))
+        if href and (re.search(r"(?i)rel\s*=\s*[\"']next[\"']|aria-label\s*=\s*[\"']next(?: page)?[\"']", m.group(1))
+                     or re.match(r"(?i)^\s*next(?: page)?\s*[›»>]*\s*$", clean(m.group(2)))):
+            to = urljoin(url, clean(href.group(1)))
+            if urlsplit(to).netloc.lower() == urlsplit(url).netloc.lower():
+                return to
+    return None
+
+
+async def links(c: Client, src, terms, cap) -> Found:
+    found, url, read = Found(), src["url"], set()
+    while url and url not in read:
+        if len(read) >= LINK_PAGES:
+            found.complete, found.note = False, f"only the first {LINK_PAGES} pages of the job list were read"
+            break
+        read.add(url)
+        try:
+            page, final = await c.request("GET", url)
+        except FetchError as e:
+            if len(read) == 1:
+                raise
+            found.complete, found.note = False, f"stopped early: {e}"
+            break
+        before = len(found.seen)
+        for href, title in job_links(page, final).items():
+            found.add(Job(href, title, href))
+        if len(found.seen) == before:
+            break
+        url = next_page(page, final)
+    if not found.seen:
+        raise EmptyBoard("the careers page no longer lists job pages")
+    return found
+
+
 # ---------------------------------------------------------------- SAP SuccessFactors career sites
 
 def _sf_rows(page: str, origin: str) -> list[Job]:
@@ -550,7 +617,68 @@ async def successfactors(c: Client, src, terms, cap) -> Found:
         rows, total, _ = await html_page(state["kind"], term, n)
         return rows, total
 
-    return await sweep(page, terms, 25, cap)
+    try:
+        return await sweep(page, terms, 25, cap)
+    except (EmptyBoard, NotFound, RobotsDisallowed) as e:
+        # Newer sites fill the results page in with a script, from an address robots.txt puts off limits.
+        # They still publish every posting in a public feed made for search engines.
+        try:
+            return await successfactors_feed(c, origin)
+        except (EmptyBoard, NotFound, RobotsDisallowed):
+            raise e from None
+
+
+_SF_PLACE = re.compile(r"\s*\(([^()]*,[^()]*)\)\s*$")
+
+
+async def successfactors_feed(c: Client, origin: str) -> Found:
+    """The whole board from /sitemap.xml: a job feed with titles and descriptions, or a plain list of addresses."""
+    xml = await c.text(f"{origin}/sitemap.xml", max_body=40 * 1024 * 1024)
+    host, found = urlsplit(origin).netloc.lower(), Found()
+
+    def tag(item, name):
+        m = re.search(rf"(?is)<{name}\b[^>]*>(.*?)</{name}>", item)
+        return re.sub(r"(?s)^\s*<!\[CDATA\[(.*)\]\]>\s*$", r"\1", m.group(1)) if m else ""
+
+    for item in re.findall(r"(?is)<(?:item|url)\b[^>]*>(.*?)</(?:item|url)>", xml):
+        url = clean(tag(item, "link") or tag(item, "loc"))
+        m = re.search(r"/job/[^?#]*?/(\d{5,})/?$", url)
+        if not m or urlsplit(url).netloc.lower() != host:
+            continue
+        title = one_line(tag(item, "title"))
+        if title:
+            place = _SF_PLACE.search(title)
+            loc = one_line(tag(item, "g:location")) or (place.group(1) if place else "")
+            body = clean(clean(tag(item, "description")))
+            found.add(Job(m.group(1), _SF_PLACE.sub("", title), url, [loc] if loc else [], description=body, needs_detail=len(body) < 200))
+        else:
+            # …/job/Reno-Application-Security-Engineer-NV-89501/: city, title, state and zip code in one
+            title, st = sitemap_title(url), re.search(r"-([A-Z]{2})-\d{5}(?:-\d{4})?/\d+/?$", url)
+            if st:
+                title = re.sub(rf" {st.group(1)} \d{{5}}(?: \d{{4}})?$", "", title)
+            found.add(Job(m.group(1), title, url, [f"{st.group(1)}, US"] if st else [], extra={"from_slug": True}))
+    if not found.seen:
+        raise EmptyBoard("this board lists no jobs at all")
+    return found
+
+
+async def successfactors_detail(c, src, job) -> dict:
+    page = await c.text(job.url)
+    out = read_job_page(page)
+    title = re.search(r'(?is)<(\w+)\b[^>]*itemprop="title"[^>]*>(.*?)</\1>', page)
+    if title and one_line(title.group(2)) and not out.get("title"):
+        out["title"] = one_line(title.group(2))
+    places = []  # one address block per office
+    for block in re.split(r'(?i)itemprop="address"', page)[1:]:
+        g = [re.search(rf'(?i)itemprop="{k}"\s+content="([^"]+)"', block) for k in ("addressLocality", "addressRegion", "addressCountry")]
+        places.append(", ".join(one_line(x.group(1)) for x in g if x))
+    places = list(dict.fromkeys(x for x in places if x))
+    if len(places) > 1:
+        out["locations"] = places
+    place = re.search(r'(?is)joblayouttoken-label"[^>]*>\s*Locations?:?\s*</span>\s*<span\b[^>]*>(.*?)</span>', page)
+    if place and one_line(place.group(1)) and not out.get("locations"):
+        out["locations"] = [one_line(place.group(1))]
+    return out
 
 
 # ---------------------------------------------------------------- iCIMS and Jibe (iCIMS' newer front end)
@@ -881,14 +1009,14 @@ async def ibm(c: Client, src, terms, cap) -> Found:
 
 
 SEARCH = {"workday": workday, "oracle": oracle, "phenom": phenom, "eightfold": eightfold, "radancy": radancy,
-          "sitemap": sitemap, "successfactors": successfactors, "icims": icims, "jibe": jibe,
+          "sitemap": sitemap, "links": links, "successfactors": successfactors, "icims": icims, "jibe": jibe,
           "smartrecruiters": smartrecruiters, "greenhouse": greenhouse, "lever": lever, "ashby": ashby,
           "avature": avature, "taleo": taleo, "amazon": amazon, "google": google, "apple": apple, "ibm": ibm}
 DETAIL = {"workday": workday_detail, "oracle": oracle_detail, "phenom": phenom_detail, "eightfold": eightfold_detail,
-          "radancy": radancy_detail, "icims": icims_detail, "smartrecruiters": smartrecruiters_detail,
+          "radancy": radancy_detail, "icims": icims_detail, "successfactors": successfactors_detail, "smartrecruiters": smartrecruiters_detail,
           "greenhouse": greenhouse_detail, "taleo": taleo_detail}
 PLATFORM = {"workday": "Workday", "oracle": "Oracle Recruiting", "phenom": "Phenom", "eightfold": "Eightfold",
-            "radancy": "Radancy", "sitemap": "Company site", "successfactors": "SAP SuccessFactors", "icims": "iCIMS",
+            "radancy": "Radancy", "sitemap": "Company site", "links": "Company site", "successfactors": "SAP SuccessFactors", "icims": "iCIMS",
             "jibe": "iCIMS Jibe", "smartrecruiters": "SmartRecruiters", "greenhouse": "Greenhouse", "lever": "Lever",
             "ashby": "Ashby", "avature": "Avature", "taleo": "Taleo", "amazon": "Company site", "google": "Company site",
             "apple": "Company site", "ibm": "Company site", "auto": "Company site", "manual": "Company site"}

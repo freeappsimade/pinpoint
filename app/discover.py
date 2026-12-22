@@ -5,12 +5,13 @@ import re
 from urllib.parse import urljoin, urlsplit
 
 from .classify import clean, one_line
+from .adapters import is_job_page, job_links
 from .http import Blocked, Client, FetchError
 
 MAX_PAGES = 7
 OWN_SITE = ("phenom", "eightfold", "radancy", "jibe", "successfactors", "avature")
 _ORDER = {a: i for i, a in enumerate((*OWN_SITE, "oracle", "smartrecruiters", "greenhouse", "lever", "ashby",
-                                      "icims", "taleo", "sitemap", "workday"))}
+                                      "icims", "taleo", "sitemap", "links", "workday"))}
 _FOLLOW = re.compile(r"(?i)(search|view|see|browse|explore|find|all|open|current)\s+(all\s+|our\s+|open\s+|current\s+|your\s+|for\s+)*(jobs?|roles?|positions?|openings?|opportunit\w+|careers?)|job search|join (us|our team)|^careers?$|^jobs?$|apply now|career opportunities")
 _FOLLOW_HREF = re.compile(r"(?i)/(search-?(jobs|results)|jobs?(-search)?|careers?|openings|job-?listings?|opportunities)(/|$|\?|\.html)|//(careers|jobs)\.")
 _BAD_WD = re.compile(r"(?i)intern|campus|student|early|universit|private|confidential|agency|alumni")
@@ -54,6 +55,11 @@ def fingerprint(page: str, url: str, company_domain: str) -> list[dict]:
 
     for m in re.finditer(r"https?://([a-z0-9-]+\.fa\.[a-z0-9.]*oraclecloud\d*\.com)/hcmUI/CandidateExperience/\w+/sites/([\w-]+)", unescaped, re.I):
         out.append({"ats": "oracle", "host": m.group(1).lower(), "site": m.group(2)})
+    # Oracle behind the company's own address: the board's real address is on the page's <base> tag
+    m = re.search(r'data-apibaseurl="https?://([a-z0-9-]+\.fa\.[a-z0-9.]*oraclecloud\d*\.com)', unescaped, re.I)
+    n = re.search(r'data-sitenumber="([\w-]+)"', unescaped, re.I)
+    if m and n:
+        out.append({"ats": "oracle", "host": m.group(1).lower(), "site": n.group(1)})
     for m in re.finditer(r"https?://([a-z0-9-]+\.icims\.com)/(?:jobs|connect)?", unescaped, re.I):
         h = m.group(1).lower()
         if re.search(r"career|job|external", h):
@@ -108,6 +114,7 @@ async def discover(c: Client, company: dict, start: list[str]) -> tuple[list[dic
     queue, fallback = (list(start), usual) if start else (usual, [])
     seen, found, landed, errors = set(), [], "", []
     hosts: list[str] = []
+    listing, most = "", 2  # the page with the most links to single postings, if any has at least three
     while (queue or (fallback and not found)) and len(seen) < MAX_PAGES:
         if not queue:
             queue, fallback = fallback, []
@@ -125,6 +132,9 @@ async def discover(c: Client, company: dict, start: list[str]) -> tuple[list[dic
         h = urlsplit(final).netloc.lower()
         if h not in hosts:
             hosts.append(h)
+        n = len(job_links(page, final))
+        if n > most and not is_job_page(final):  # a posting that links to similar ones is not the list
+            listing, most = final, n
         for s in fingerprint(page, final, d):
             if s not in found:
                 found.append(s)
@@ -137,5 +147,7 @@ async def discover(c: Client, company: dict, start: list[str]) -> tuple[list[dic
     if not any(s["ats"] not in ("workday",) for s in found):
         for h in sorted(hosts, key=lambda h: not re.search(r"career|jobs", h))[:2]:
             found.append({"ats": "sitemap", "url": f"https://{h}"})
+        if listing:
+            found.append({"ats": "links", "url": listing})
     found.sort(key=lambda s: _ORDER.get(s["ats"], 99))
     return found[:6], landed

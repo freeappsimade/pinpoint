@@ -97,7 +97,7 @@ Added companies are stored in `data/jobs.db`, so app updates never remove them, 
 
 ```
 config/companies.json ─► scan.py ─► discover.py   which hiring platform is behind this careers page?
-  718 built-in companies,  │    └─► adapters.py   one adapter per platform, 19 in all
+  718 built-in companies,  │    └─► adapters.py   one adapter per platform, 20 in all
   plus the ones you add,   │    └─► http.py       pacing, robots.txt, block detection, address checks
   each with places to look ▼
                        classify.py   category, office location, remote / hybrid / on-site
@@ -111,7 +111,7 @@ There is no per-company scraping code. Most large employers run on a handful of 
 2. Tries one broad word, then whichever search terms are still needed, through that site's own job search, and keeps postings whose title matches a category. Each search reads up to 200 results (changeable under advanced options), and keeps going, up to 1,000, while it is still finding jobs no other search found.
 3. Opens each new match once to read the description, every office listed, pay and work mode. Later scans skip postings already read.
 
-An entry marked `auto` means the platform isn't known in advance. The careers page is read and fingerprinted at scan time, and the answer is kept for 30 days.
+An entry marked `auto` means the platform isn't known in advance. The careers page is read and fingerprinted at scan time, and the answer is kept for 30 days, unless the company then fails to scan. Where a site's own search is off limits, the public job feed it publishes for search engines is read instead, and a plain page of links to job pages is followed from page to page.
 
 ## Remote, hybrid, on-site
 

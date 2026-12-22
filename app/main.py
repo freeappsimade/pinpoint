@@ -299,10 +299,10 @@ def links_for(c: dict, b: dict, searches: list[dict] | None = None) -> list[dict
     """Pre-filled searches on the company's own site, for checking by hand."""
     searches = general()["links"] if searches is None else searches
     src = json.loads(b["source"]) if b.get("source") else None
-    if not src or src.get("ats") in ("sitemap", "auto"):
-        src = next((s for s in c["sources"] if s["ats"] not in ("auto", "sitemap")), src)
+    if not src or src.get("ats") in ("sitemap", "links", "auto"):
+        src = next((s for s in c["sources"] if s["ats"] not in ("auto", "sitemap", "links")), src)
     out = []
-    if src and src.get("ats") not in ("sitemap", "auto"):
+    if src and src.get("ats") not in ("sitemap", "links", "auto"):
         for x in searches:
             label, term = x["label"], x["term"]
             u = search_link(src, term)

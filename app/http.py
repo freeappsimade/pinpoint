@@ -66,8 +66,13 @@ def family_of(host: str) -> tuple[str, float | None]:
     return host, None
 
 
+def challenge_header(headers) -> bool:
+    """Cloudflare and Amazon both name a bot check in a header, even when the page itself is empty."""
+    return headers.get("cf-mitigated", "").lower() == "challenge" or headers.get("x-amzn-waf-action", "").lower() in ("challenge", "captcha")
+
+
 def looks_challenged(status: int, headers, body: str) -> bool:
-    if headers.get("cf-mitigated", "").lower() == "challenge":
+    if challenge_header(headers):
         return True
     if status in (401, 403, 405, 406, 429, 503):
         low = body[:20000].lower()
@@ -169,7 +174,7 @@ class Client:
                 status, headers, body, _ = await self._send("GET", origin + "/robots.txt")
                 # A bot challenge covers the whole site. Any other 4xx means "no rules" (RFC 9309): Oracle's
                 # firewall, for one, answers 403 for robots.txt while serving the job search normally.
-                if headers.get("cf-mitigated", "").lower() == "challenge":
+                if challenge_header(headers):
                     raise Blocked(f"{urlsplit(origin).hostname} answers automated clients with a bot check")
                 ok = status == 200 and "<html" not in body[:500].lower()
                 fut.set_result(parse_robots(body) if ok else ([], []))
@@ -223,6 +228,7 @@ class Client:
                 url = urljoin(url, hdrs["location"])
                 if url.startswith("http://"):
                     url = "https://" + url[7:]
+                url = re.sub(r"^(https://[^/?#:]+):443(?=[/?#]|$)", r"\1", url)  # some sites refuse their own name with the port on it
                 if status == 303 or (status in (301, 302) and method == "POST"):
                     method, body = "GET", None
                 continue

@@ -174,6 +174,90 @@ async def test_successfactors_unified_layout():
     assert row["locations"] == ["Bend, OR"] and row["url"] == "https://careers.acme.com/job/Application-Security-Manager/55555-en_US"
 
 
+RSS = """<?xml version="1.0"?><rss xmlns:g="http://base.google.com/ns/1.0"><channel><title>Jobs at Acme</title>
+<item><title>Application Security Engineer (Fort Worth, TX, US, 76101)</title><description><![CDATA[&lt;p&gt;Run threat modeling &amp;amp; SAST.&lt;/p&gt;%s]]></description><g:location>Fort Worth, TX, US, 76101</g:location><link>https://jobs.acme.com/job/Fort-Worth-Application-Security-Engineer-TX-76101/1459183900/</link></item>
+<item><title>Pilot (Dallas, TX, US)</title><description>Fly.</description><link>https://jobs.acme.com/job/Dallas-Pilot-TX/1459183901/</link></item>
+<item><title>Elsewhere</title><link>https://other.com/job/x/1459183902/</link></item></channel></rss>""" % ("word " * 60)
+PLAIN = """<urlset><url><loc>https://jobs.acme.com/</loc></url>
+<url><loc>https://jobs.acme.com/job/Reno-Application-Security-Engineer-NV-89501/1424315200/</loc></url></urlset>"""
+
+
+@pytest.mark.parametrize("feed", [RSS, PLAIN])
+async def test_successfactors_reads_the_public_feed_when_the_search_is_off_limits(feed):
+    asked = []
+
+    def h(req):
+        asked.append(req.url.path)
+        if req.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /services/")
+        return httpx.Response(200, text=feed if req.url.path == "/sitemap.xml" else "<div id='app'></div>")
+
+    f = await A.successfactors(client(h, own_robots=True), {"ats": "successfactors", "base": "https://jobs.acme.com"}, TERMS, 100)
+    assert not any(p.startswith("/services") for p in asked)
+    (j,) = f.jobs.values()
+    assert f.complete and "Application Security Engineer" in j.title
+    if feed is RSS:
+        assert j.title == "Application Security Engineer" and j.locations == ["Fort Worth, TX, US, 76101"]
+        assert j.description.startswith("Run threat modeling & SAST.") and not j.needs_detail and len(f.seen) == 2
+    else:
+        assert j.title == "Reno Application Security Engineer" and j.locations == ["NV, US"] and j.extra["from_slug"]
+        page = """<h1><span itemprop="title" class="x">Application Security Engineer </span></h1><div class="jobdescription">Threat modeling.</div>
+                  <span class="joblayouttoken-label" role="heading">Location: </span> <span lang="en-US">Reno, NV, US </span>"""
+        d = await A.successfactors_detail(client(lambda r: httpx.Response(200, text=page)), {}, j)
+        assert d["title"] == "Application Security Engineer" and d["locations"] == ["Reno, NV, US"] and "Threat" in d["description"]
+
+
+async def test_successfactors_keeps_every_office_of_a_posting():
+    page = "".join(f'<span itemprop="address" itemscope><meta itemprop="addressLocality" content="{c}"><meta itemprop="addressRegion" content="{s}"><meta itemprop="addressCountry" content="US"></span>'
+                   for c, s in (("Plano", "TX"), ("Bethpage", "NY"), ("Plano", "TX")))
+    d = await A.successfactors_detail(client(lambda r: httpx.Response(200, text=page)), {}, A.Job("1", "Security Architect", "https://jobs.acme.com/job/x/12345/"))
+    assert d["locations"] == ["Plano, TX, US", "Bethpage, NY, US"]
+
+
+async def test_successfactors_says_why_when_there_is_no_feed_either():
+    def h(req):
+        if req.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /services/")
+        return httpx.Response(404) if req.url.path == "/sitemap.xml" else httpx.Response(200, text="<p>")
+    with pytest.raises(RobotsDisallowed):
+        await A.successfactors(client(h, own_robots=True), {"ats": "successfactors", "base": "https://jobs.acme.com"}, TERMS, 100)
+
+
+async def test_plain_pages_of_job_links_are_found_and_read_to_the_end():
+    def row(n, title):
+        return f'<a class="btn" href="jobdetails.asp?jo_num={n}&amp;apply=yes">Job Details</a> <a href="jobdetails.asp?jo_num={n}&amp;apply=yes">{title}</a>'
+    pages = {"1": [row(1, "Accountant III"), row(2, "Application Security Engineer"), row(3, "Welder")], "2": [row(4, "Vulnerability Management Analyst")]}
+
+    def h(req):
+        if req.url.host == "www.acme.com":
+            return httpx.Response(200, text='<a href="/careers/job-search">Search jobs</a>')
+        n = parse_qs(req.url.query.decode()).get("p", ["1"])[0]
+        return httpx.Response(200, text="".join(pages[n]) + ('<a href="?p=2">Next »</a>' if n == "1" else ""))
+
+    got, _ = await discover(client(lambda r: h(r) if r.url.path != "/sitemap.xml" else httpx.Response(404)),
+                            {"name": "Acme", "domain": "acme.com"}, ["https://careers.acme.com/list"])
+    src = next(s for s in got if s["ats"] == "links")
+    f = await A.links(client(h), src, TERMS, 100)
+    assert f.complete and len(f.seen) == 4 and sorted(j.title for j in f.jobs.values()) == ["Application Security Engineer", "Vulnerability Management Analyst"]
+
+
+def test_ordinary_links_are_not_taken_for_jobs():
+    page = '<a href="/careers/benefits">Benefits</a><a href="/news/2026/12345">News</a><a href="https://x.com/job/a/12345">Off site</a><a href="/job/12345">Apply now</a>'
+    assert A.job_links(page, "https://www.acme.com/careers") == {}
+
+
+async def test_an_empty_answer_with_a_bot_check_header_is_blocked():
+    c = client(lambda r: httpx.Response(202, headers={"x-amzn-waf-action": "challenge"}, text=""))
+    with pytest.raises(Blocked):
+        await A.avature(c, {"ats": "avature", "url": "https://acme.avature.net/careers/SearchJobs"}, TERMS, 60)
+
+
+async def test_redirect_naming_the_usual_port_is_followed_without_it():
+    def h(req):
+        return httpx.Response(200, text="ok") if req.url.host == "www.acme.com" else httpx.Response(302, headers={"location": "https://www.acme.com:443/careers/"})
+    assert (await client(h).request("GET", "https://careers.acme.com"))[1] == "https://www.acme.com/careers/"
+
+
 async def test_icims():
     card = '<li class="iCIMS_JobCardItem"><a href="https://careers-acme.icims.com/jobs/4021/vuln/job?in_iframe=1" class="iCIMS_Anchor"><h3> Vulnerability Engineer </h3></a><span class="sr-only field-label">Location</span><span >US-TX-Austin</span></li>'
 
@@ -354,6 +438,7 @@ async def test_redirect_to_private_address_is_refused():
     ('<a href="https://acme.eightfold.ai/careers?domain=acme.com">Jobs</a>', "https://acme.com/careers", {"ats": "eightfold", "host": "acme.eightfold.ai", "domain": "acme.com"}),
     ('<script src="https://app.jibecdn.com/a.js"></script>', "https://careers.acme.com/", {"ats": "jibe", "host": "careers.acme.com"}),
     ('<link href="//rmkcdn.successfactors.com/a.css">', "https://jobs.acme.com/", {"ats": "successfactors", "base": "https://jobs.acme.com"}),
+    ('<base href="/en/sites/main" data-apibaseurl="https://acme-abcd.fa.ocs.oraclecloud.com:443" data-sitenumber="CX_1">', "https://careers.acme.com/en/sites/main", {"ats": "oracle", "host": "acme-abcd.fa.ocs.oraclecloud.com", "site": "CX_1"}),
     ('<a href="https://acme.wd5.myworkdayjobs.com/en-US/External">', "https://acme.com/careers", {"ats": "workday", "tenant": "acme", "site": "External"}),
     ('"url":"https:\\/\\/abcd.fa.us2.oraclecloud.com\\/hcmUI\\/CandidateExperience\\/en\\/sites\\/CX_1\\/jobs"', "https://acme.com/careers", {"ats": "oracle", "host": "abcd.fa.us2.oraclecloud.com", "site": "CX_1"}),
     ('<iframe src="https://boards.greenhouse.io/embed/job_board?for=acme">', "https://acme.com/careers", {"ats": "greenhouse", "slug": "acme"}),

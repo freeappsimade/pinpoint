@@ -154,7 +154,7 @@ async def _expand(c: Client, co: dict, board: dict) -> list[dict]:
             continue
         fresh = board.get("discovered_at") and datetime.strptime(board["discovered_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
             tzinfo=timezone.utc) > datetime.now(timezone.utc) - timedelta(days=DISCOVERY_DAYS)
-        if fresh and board.get("discovered"):
+        if fresh and board.get("discovered") and board.get("status") not in FAILED:  # after a failure, look again
             out += json.loads(board["discovered"])
             continue
         try:
@@ -328,7 +328,7 @@ async def scan_company(c: Client, co: dict, gate: WorkdayGate, scan_id: int | No
             status, msg = _worst(errors)
             if any(isinstance(e, NotTried) for e in errors):
                 gate.untried.add(co["id"])
-            src = next((s for s in sources if s["ats"] == "workday"), None) or next((s for s in sources if s["ats"] not in ("error", "sitemap")), None)
+            src = next((s for s in sources if s["ats"] == "workday"), None) or next((s for s in sources if s["ats"] not in ("error", "sitemap", "links")), None)
             store.save_board(con, co["id"], status=status, message=msg[:300], platform=PLATFORM.get(src["ats"]) if src else None,
                              source=json.dumps(src) if src else None, checked_at=store.now())
             return status, 0, 0
