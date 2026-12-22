@@ -19,6 +19,11 @@ PARTIAL_DAYS = 14
 DROPPED_PER_COMPANY = 4000  # postings remembered so that filter changes can apply without a new scan
 WORKDAY_LIMIT = 3  # challenges in a row before Workday is left alone for the rest of the scan
 WORKDAY_AT_ONCE = 4
+FAILED = {"failed", "blocked", "robots"}
+
+
+class NotTried(Blocked):
+    """The site was never asked in this scan, so this says nothing about the company itself."""
 
 
 class WorkdayGate:
@@ -26,6 +31,7 @@ class WorkdayGate:
 
     def __init__(self, main: asyncio.Semaphore | None = None):
         self.run, self.read, self.closed = 0, 0, False
+        self.untried: set[int] = set()  # companies passed over because the gate was closed
         self._main, self._own = main, asyncio.Semaphore(WORKDAY_AT_ONCE)
 
     @asynccontextmanager
@@ -46,7 +52,7 @@ class WorkdayGate:
 
     def check(self):
         if self.closed:
-            raise Blocked("Workday is answering automated clients with a bot check, so it was skipped for the rest of this scan")
+            raise NotTried("Workday is answering automated clients with a bot check, so it was skipped for the rest of this scan")
 
     def ok(self):
         self.run, self.read = 0, self.read + 1
@@ -70,7 +76,7 @@ class Scanner:
         if self.running or not companies:
             return False
         self.state = {"running": True, "scope": scope, "started": store.now(), "t0": time.time(), "total": len(companies),
-                      "done": 0, "found": 0, "new": 0, "active": [], "status": {}, "requests": 0, "stopped": False}
+                      "done": 0, "found": 0, "new": 0, "active": [], "status": {}, "requests": 0, "stopped": False, "set_aside": 0}
         self.task = asyncio.create_task(self._run(companies, scope))
         return True
 
@@ -95,6 +101,7 @@ class Scanner:
         c = client or Client(min_delay=float(cfg["seconds_between_requests_per_site"]), respect_robots=bool(cfg["respect_robots"]))
         sem = asyncio.Semaphore(int(cfg["companies_at_once"]))
         gate = WorkdayGate(sem)
+        failed: list[int] = []
 
         async def one(co):
             async with sem:
@@ -110,6 +117,8 @@ class Scanner:
                     status, found, new = "failed", 0, 0
                 finally:
                     st["active"].remove(co["name"])
+                if status in FAILED and co["id"] not in gate.untried:
+                    failed.append(co["id"])
                 st["done"] += 1
                 st["found"] += found
                 st["new"] += new
@@ -127,6 +136,8 @@ class Scanner:
                 await c.aclose()
             st.update(running=False, active=[], finished=store.now())
             with store.db() as con:
+                if c.answered:  # when no site at all answered, it was our own connection: count nothing against anyone
+                    st["set_aside"] = store.count_failures(con, failed)
                 con.execute("UPDATE scans SET finished=?, read_ok=?, new_jobs=? WHERE id=?",
                             (store.now(), st["status"].get("ok", 0) + st["status"].get("partial", 0), st["new"], scan_id))
 
@@ -315,6 +326,8 @@ async def scan_company(c: Client, co: dict, gate: WorkdayGate, scan_id: int | No
     with store.db() as con:
         if not used:
             status, msg = _worst(errors)
+            if any(isinstance(e, NotTried) for e in errors):
+                gate.untried.add(co["id"])
             src = next((s for s in sources if s["ats"] == "workday"), None) or next((s for s in sources if s["ats"] not in ("error", "sitemap")), None)
             store.save_board(con, co["id"], status=status, message=msg[:300], platform=PLATFORM.get(src["ats"]) if src else None,
                              source=json.dumps(src) if src else None, checked_at=store.now())
@@ -338,7 +351,7 @@ async def scan_company(c: Client, co: dict, gate: WorkdayGate, scan_id: int | No
         con.executemany("INSERT INTO term_hits(company_id,term,kept,only_this,covered) VALUES(?,?,?,?,?)", [
             *((co["id"], t, len(ids & kept), len((ids & kept) - set().union(*(o for u, o in by_term.items() if u != t))), 0) for t, ids in by_term.items()),
             *((co["id"], t, 0, 0, 1) for t in covered if t not in by_term)])
-        store.save_board(con, co["id"], status=status, message="; ".join(n for n in notes if n)[:300], plan=json.dumps(plan),
+        store.save_board(con, co["id"], status=status, message="; ".join(n for n in notes if n)[:300], plan=json.dumps(plan), fails=0, fail_log=None,
                          platform=PLATFORM[used[0]["ats"]], source=json.dumps({k: v for k, v in used[0].items() if k != "also"}), checked_at=store.now())
     if rules().stamp != R.stamp:  # filters were saved while this company was being read
         await asyncio.to_thread(filters.reclassify)

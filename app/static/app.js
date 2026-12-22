@@ -4,7 +4,7 @@ const MODES = [["remote", "Remote"], ["hybrid", "Hybrid"], ["onsite", "On-site"]
 const MODE = Object.fromEntries(MODES);
 const PAGE = 60;
 const DEFAULTS = { q: "", mode: [], cat: [], place: "", country: "", age: "", mark: "", fresh: false, group: true, sort: "new" };
-const state = { jobs: [], cats: {}, last: null, companies: [], company: null, shown: PAGE, open: new Set(), details: new Map(), cfilter: "all", scan: { running: false }, cards: new Map(), fresh: new Set(), appliedTo: new Set(), afilter: "all", aopen: new Set() };
+const state = { jobs: [], cats: {}, last: null, companies: [], company: null, shown: PAGE, open: new Set(), details: new Map(), cfilter: "all", scan: { running: false }, cards: new Map(), fresh: new Set(), appliedTo: new Set(), goneAfter: 5, afilter: "all", aopen: new Set() };
 let f = { ...DEFAULTS, ...load("filters", {}) };
 const VIEWS = ["jobs", "applied", "companies", "settings"];
 
@@ -105,8 +105,13 @@ async function setMark(g, mark) {
   const leaving = g.filter((j) => j.mark === "applied" && mark !== "applied");
   if (leaving.length && !confirm(`Take ${leaving.length === 1 ? `“${leaving[0].title}”` : `these ${leaving.length} postings`} off your Applied tab?\n\nThe date, answers and notes are kept, and come back if you mark it as applied again.`)) return;
   const was = g.map((j) => ({ id: j.id, mark: j.mark, applied_on: j.applied_on }));
-  if ([...state.cards.values()].find((c) => c.includes(g[0]))?.length > g.length) g.forEach((j) => state.open.delete(j.id));  // it leaves its group for a card of its own: keep that one folded
-  if (await sendMarks(g.map((j) => ({ id: j.id, mark }))))
+  const opened = g.filter((j) => state.open.has(j.id)), leavesGroup = [...state.cards.values()].find((c) => c.includes(g[0]))?.length > g.length;
+  if (mark === "applied" || leavesGroup) g.forEach((j) => state.open.delete(j.id));  // applied: done with it, so fold it up. Leaving a group: its new card starts folded
+  const saving = sendMarks(g.map((j) => ({ id: j.id, mark })));
+  if (mark === "applied" && !leavesGroup) showTitle(g[0].id);
+  const ok = await saving;
+  if (!ok && opened.length) { opened.forEach((j) => state.open.add(j.id)); drawJobs(); }  // not saved: put it back as it was
+  if (ok)
     toast(`${mark ? MARKED[mark] : UNMARKED[was[0].mark]}${g.length > 1 ? `: ${g.length} postings` : ""}.`, async () => { if (await sendMarks(was)) toast("Undone."); });
 }
 async function sendMarks(list) {
@@ -180,7 +185,10 @@ function toggle(g) {
 }
 function collapse(g) {  // fold the job up and bring its title back into view if the description had pushed it off screen
   toggle(g);
-  const t = document.querySelector(`.job[data-id="${g[0].id}"]`);
+  showTitle(g[0].id);
+}
+function showTitle(id) {
+  const t = document.querySelector(`.job[data-id="${id}"]`);
   if (t && t.getBoundingClientRect().top < 0) t.scrollIntoView({ block: "start" });
 }
 function swap(id) { const old = document.querySelector(`.job[data-id="${id}"]`), g = state.cards.get(id); if (!old || !g) return; const n = row(g), here = old.contains(document.activeElement); old.replaceWith(n); watch(n); if (here) n.querySelector(".title").focus({ preventScroll: true }); }
@@ -255,7 +263,7 @@ function drawJobs() {
     else if (state.jobs.length) e.replaceChildren(el("h2", {}, "No jobs match these filters"), el("p", {}, f.mode.length === 1 && f.mode[0] === "remote" ? "Many postings don't say whether they are remote. Tick “Not stated” to see those too." : "Widen the country, date or type of work, or reset the filters."), el("button", { type: "button", on: { click: reset } }, "Reset filters"));
     else if (state.scan.running) e.replaceChildren(el("h2", {}, "Scanning"), el("p", {}, "Jobs appear here as each company is read. You can keep this tab open or come back later."));
     else e.replaceChildren(el("h2", {}, "Welcome to pinpoint"),
-      el("p", {}, `pinpoint searches the career sites of ${state.companies.length.toLocaleString()} companies for the jobs you choose: America's 500 largest, ${groupSize(TECH)} tech and security companies, and any you add. Everything it finds stays on this computer.`),
+      el("p", {}, `pinpoint searches the career sites of ${state.companies.length.toLocaleString()} companies for the jobs you choose: America's 500 largest, ${groupSize(TECH)} tech and security companies, ${groupSize(PRIVATE)} large private companies, and any you add. Everything it finds stays on this computer.`),
       el("ol", { class: "welcome" },
         el("li", {}, el("b", {}, "Check what it looks for. "), `It comes set up for security jobs${Object.keys(state.cats).length ? ` (${Object.values(state.cats).join(", ").toLowerCase()})` : ""}. To look for other work, change the search terms on `, el("a", { href: "#settings" }, "Search settings"), "."),
         el("li", {}, el("b", {}, "Add companies you care about (optional). "), "Paste a list on ", el("a", { href: "#settings/companies" }, "Search settings"), ". A spreadsheet or an AI chat can make one for you."),
@@ -381,9 +389,10 @@ async function setApp(j, change) {
 
 const OFF = new Set(["blocked", "robots", "failed", "manual"]);
 function drawGap() {
-  const n = state.companies.filter((c) => OFF.has(c.status) && !c.skip).length, g = $("#gap");
+  const n = state.companies.filter((c) => OFF.has(c.status) && !c.skip).length, u = state.companies.filter((c) => gone(c) && !c.skip).length, g = $("#gap");
   g.hidden = !n || state.scan.running || state.company != null; if (g.hidden) return;  // not while one company is shown
-  g.replaceChildren(`${plural(n, "company isn't", "companies aren't")} included here because their career site couldn't be read. `, el("a", { href: "#companies/off" }, "Check them by hand"));
+  g.replaceChildren(`${plural(n, "company isn't", "companies aren't")} included here because their career site couldn't be read. `, el("a", { href: "#companies/off" }, "Check them by hand"),
+    ...(u ? [`. ${u === 1 ? "One" : u} of them failed ${state.goneAfter} scans in a row and ${u === 1 ? "is" : "are"} no longer scanned. `, el("a", { href: "#companies/unreachable" }, u === 1 ? "See it" : "See them")] : []));
 }
 
 /* ---------- filters ---------- */
@@ -425,28 +434,69 @@ function reset() { f = { ...DEFAULTS, cat: [...state.shownCats], sort: f.sort };
 
 /* ---------- companies view ---------- */
 const STATUS = { ok: ["Read", "ok"], partial: ["Partly read", "partial"], blocked: ["Refused", "off"], robots: ["Asks not to be crawled", "off"], failed: ["Couldn't be read", "off"], manual: ["No readable search", "off"], never: ["Not scanned yet", "never"] };
-const GROUPS = [["all", "All", () => true], ["read", "Read", (c) => c.status === "ok" || c.status === "partial"], ["off", "Check by hand", (c) => OFF.has(c.status) && !c.skip], ["never", "Not scanned", (c) => c.status === "never" && !c.skip], ["left", "Left out", (c) => c.skip]];
+const GROUPS = [["all", "All", () => true], ["read", "Read", (c) => c.status === "ok" || c.status === "partial"], ["off", "Check by hand", (c) => OFF.has(c.status) && !c.skip], ["failing", "Failing", (c) => c.fails > 0 && !gone(c) && !c.skip], ["unreachable", "Unreachable", (c) => gone(c) && !c.skip], ["never", "Not scanned", (c) => c.status === "never" && !c.skip], ["left", "Left out", (c) => c.skip]];
+const gone = (c) => c.fails >= state.goneAfter;  // failed this many scans in a row, so scans pass it over
+const NOTES = {
+  off: () => "These sites turned the scanner away or have no search it can read. Each link opens the company's own job search in your browser with the term filled in. If a link goes nowhere, paste the right page with “Set page”.",
+  failing: () => `The last scan of these companies failed. After ${state.goneAfter} failed scans in a row a company moves to the Unreachable list. One scan that works clears its count.`,
+  unreachable: () => `These failed ${state.goneAfter} or more scans in a row, so scans pass them over. “Try again” scans a company now, and it goes back to normal scans if that works. “Remove from list” puts it back in normal scans with its count at zero. If the page has moved, paste the new address with “Set page”.`,
+};
+/* What a failure means in plain words. The app's own message is shown with it. */
+function inPlainWords(x) {
+  const w = x.why || "";
+  if (x.status === "robots") return "The site asks not to be read by apps";
+  if (/bot check/.test(w)) return "The site turned the scanner away with a bot check";
+  if (/HTTP (401|403)/.test(w)) return "The site refused the scanner";
+  if (/HTTP (404|410)/.test(w)) return "The careers page is gone or has moved";
+  if (/does not resolve/.test(w)) return "The web address no longer exists";
+  if (/HTTP 429/.test(w)) return "The site said it was getting too many requests";
+  if (/HTTP 4\d\d/.test(w)) return "The site turned down the scanner's request";
+  if (/HTTP 5\d\d/.test(w)) return "The site had an error of its own";
+  if (/Timeout|no complete answer/.test(w)) return "The site didn't answer in time";
+  if (/^(Connect|Read|Write|Remote|Protocol)\w*Error/.test(w)) return "The connection to the site failed";
+  if (/lists no jobs|sitemap/.test(w)) return "The site answered, but no job list was found";
+  return "The app couldn't make sense of the site";
+}
+/* Each different reason once, the latest first, with how often it came up. */
+function reasons(c) {
+  const by = new Map();
+  for (const x of [...c.fail_log].reverse()) { const k = x.why; if (by.has(k)) by.get(k).n++; else by.set(k, { ...x, n: 1 }); }
+  return el("ul", { class: "reasons" }, ...[...by.values()].map((x) => el("li", {}, el("span", {}, inPlainWords(x)), el("small", {}, `${x.why ? `${x.why}. ` : ""}${x.n > 1 ? `${x.n} times, last ` : ""}${x.at ? ago(x.at).toLowerCase() : ""}`))));
+}
+async function clearFailures(list) {
+  if (list.length > 1 && !confirm(`Remove all ${list.length} companies from this list?\n\nThey go back into normal scans with their count at zero.`)) return;
+  try { await api("/api/companies/clear-failures", { ids: list.map((c) => c.id) }); await refresh(); toast(`${list.length === 1 ? list[0].name : `${list.length} companies`} removed from the list. Normal scans include ${list.length === 1 ? "it" : "them"} again.`); } catch (e) { toast(e.message); }
+}
 function drawCompanies() {
   $("#c-filter").replaceChildren(...GROUPS.map(([k, label, fn]) => el("button", { type: "button", "aria-pressed": String(state.cfilter === k), on: { click: () => { state.cfilter = k; history.replaceState(null, "", k === "all" ? "#companies" : `#companies/${k}`); drawCompanies(); } } }, label + " ", el("span", { class: "num" }, String(state.companies.filter(fn).length)))));
-  const note = $("#c-note"); note.hidden = state.cfilter !== "off";
-  note.textContent = "These sites turned the scanner away or have no search it can read. Each link opens the company's own job search in your browser with the term filled in. If a link goes nowhere, paste the right page with “Set page”.";
+  const note = $("#c-note"), failing = state.cfilter === "failing" || state.cfilter === "unreachable"; note.hidden = !NOTES[state.cfilter];
+  note.textContent = NOTES[state.cfilter]?.() || "";
   const fn = GROUPS.find((g) => g[0] === state.cfilter)[2], q = $("#c-q").value.trim().toLowerCase();
   const gs = groups(), gsel = $("#c-group"), gwas = gsel.value;
   gsel.replaceChildren(el("option", { value: "" }, "All groups"), ...gs.map((g) => el("option", { value: g }, `${g} (${groupSize(g)})`)));
   gsel.value = gs.includes(gwas) ? gwas : "";
   const list = state.companies.filter((c) => fn(c) && c.name.toLowerCase().includes(q) && (!gsel.value || c.group === gsel.value));
+  $("#view-companies table").classList.toggle("failing", failing);  // these lists need room for the reasons
+  if (failing) list.sort((a, b) => b.fails - a.fails || a.name.localeCompare(b.name));
   const ins = list.filter((c) => !c.skip), outs = list.filter((c) => c.skip), what = q || state.cfilter !== "all" ? "shown" : "";
-  $("#c-bulk").replaceChildren(
+  if (state.cfilter === "unreachable") $("#c-bulk").replaceChildren(
+    el("button", { type: "button", class: "primary", disabled: !state.companies.some((c) => gone(c) && !c.skip) || state.scan.running, on: { click: () => startScan("unreachable") } }, "Try all again"),
+    el("button", { type: "button", disabled: !list.length, on: { click: () => clearFailures(list) } }, `Remove ${what && q || gsel.value ? "all shown" : "all"} from list`));
+  else $("#c-bulk").replaceChildren(
     el("button", { type: "button", disabled: !outs.length, on: { click: () => leaveOut(outs, false) } }, `Include ${what ? `all ${what}` : "all"}${outs.length ? ` (${outs.length})` : ""}`),
     el("button", { type: "button", disabled: !ins.length, on: { click: () => leaveOut(ins, true) } }, `Leave out ${what ? `all ${what}` : "all"}${ins.length ? ` (${ins.length})` : ""}`));
+  if (!list.length) { $("#c-body").replaceChildren(el("tr", {}, el("td", { colspan: "7" }, state.cfilter === "unreachable" ? "No unreachable companies." : state.cfilter === "failing" ? "No companies are failing." : "No companies match."))); return; }
   $("#c-body").replaceChildren(...list.map((c) => {
     const [label, cls] = STATUS[c.status] || STATUS.never;
     const box = el("input", { type: "checkbox", "aria-label": `Include ${c.name} in scans` }); box.checked = !c.skip;
     box.addEventListener("change", () => leaveOut([c], !box.checked));
     return el("tr", { class: c.skip ? "skipped" : null }, el("td", { class: "pick" }, box), el("td", {}, el("a", { class: "co-name", href: `#jobs/company/${c.id}`, title: `Show only ${c.name} jobs` }, el("b", {}, c.name)), el("div", { class: "sub" }, c.user_url || c.platform)), el("td", { class: "grp" }, c.group),
-      el("td", {}, el("span", { class: `st ${cls}` }, label), c.checked_at ? `, ${ago(c.checked_at).toLowerCase()}` : null, c.message ? el("div", { class: "sub" }, c.message) : null),
+      el("td", {}, el("span", { class: `st ${cls}` }, label), c.checked_at ? `, ${ago(c.checked_at).toLowerCase()}` : null, c.fails ? el("div", { class: "fails" }, `${c.fails === 1 ? "1 failed scan" : `${c.fails} failed scans in a row`}${gone(c) && !failing ? ", so scans pass it over" : ""}`) : null,
+        failing ? reasons(c) : c.message ? el("div", { class: "sub" }, c.message) : null),
       el("td", { class: "n" }, c.jobs ? String(c.jobs) : ""), el("td", { class: "links" }, ...c.links.map((l) => link(l.url, l.label))),
-      el("td", { class: "do" }, el("button", { type: "button", on: { click: () => setPage(c) } }, "Set page"), c.added ? el("button", { type: "button", "aria-label": `Remove ${c.name}`, on: { click: () => removeCompany(c) } }, "Remove") : null, el("button", { type: "button", disabled: state.scan.running, on: { click: () => startScan("one", c.id) } }, "Scan")));
+      el("td", { class: "do" }, el("button", { type: "button", on: { click: () => setPage(c) } }, "Set page"), c.added ? el("button", { type: "button", "aria-label": `Remove ${c.name}`, on: { click: () => removeCompany(c) } }, failing ? "Remove company" : "Remove") : null,
+        state.cfilter === "unreachable" ? el("button", { type: "button", "aria-label": `Remove ${c.name} from this list`, on: { click: () => clearFailures([c]) } }, "Remove from list") : null,
+        el("button", { type: "button", disabled: state.scan.running, "aria-label": `${failing ? "Try" : "Scan"} ${c.name}${failing ? " again" : ""}`, on: { click: () => startScan("one", c.id) } }, failing ? "Try again" : "Scan")));
   }));
 }
 async function leaveOut(list, skip) {
@@ -459,16 +509,16 @@ async function leaveOut(list, skip) {
   } catch (e) { list.forEach((c, i) => (c.skip = was[i])); drawCompanies(); drawScope(); toast(e.message); }
 }
 /* The scan menu: everything, each group of companies, and your scan lists, with how many each covers once some are left out. */
-const LARGEST = "Largest US companies", TECH = "Tech & security";
+const LARGEST = "Largest US companies", TECH = "Tech & security", PRIVATE = "Large private companies";
 const groupSize = (g) => state.companies.filter((c) => c.group === g).length;
 function groups() {
-  const order = (g) => (g === LARGEST ? 0 : g === TECH ? 1 : 2);
+  const order = (g) => (g === LARGEST ? 0 : g === TECH ? 1 : g === PRIVATE ? 2 : 3);
   return [...new Set(state.companies.map((c) => c.group))].sort((a, b) => order(a) - order(b) || a.localeCompare(b));
 }
 function drawScope() {
-  const sel = $("#scope"), was = load("scope", sel.value || "all"), skip = new Set(state.companies.filter((c) => c.skip).map((c) => c.id));
-  const count = (ids) => { const n = ids.filter((i) => !skip.has(i)).length; return { n, text: n === ids.length ? n.toLocaleString() : `${n} of ${ids.length}, ${ids.length - n} left out` }; };
-  const opt = (value, name, ids) => { const k = count(ids); return el("option", { value, disabled: !k.n }, `${name} (${k.n ? k.text : "all left out"})`); };
+  const sel = $("#scope"), was = load("scope", sel.value || "all"), skip = new Set(state.companies.filter((c) => c.skip || gone(c)).map((c) => c.id));
+  const count = (ids) => { const n = ids.filter((i) => !skip.has(i)).length; return { n, text: n === ids.length ? n.toLocaleString() : `${n} of ${ids.length}` }; };
+  const opt = (value, name, ids) => { const k = count(ids); return el("option", { value, disabled: !k.n }, `${name} (${k.n ? k.text : "none to scan"})`); };
   sel.replaceChildren(opt("all", "All companies", state.companies.map((c) => c.id)),
     el("optgroup", { label: "Groups" }, ...groups().map((g) => opt(`group:${g}`, g, state.companies.filter((c) => c.group === g).map((c) => c.id)))),
     el("option", { value: "unread" }, "Only ones not read yet"));
@@ -499,7 +549,7 @@ function drawImport() {
   file.addEventListener("change", async () => { const f = file.files[0]; if (!f) return; if (f.size > 500000) { toast("That file is too large. Add up to 1,000 companies at a time."); return; } imp.text = await f.text(); imp.result = null; drawImport(); checkImport(); });
   const r = imp.result, copy = el("button", { type: "button", on: { click: () => navigator.clipboard.writeText(AI_PROMPT).then(() => toast("Copied. Fill in the brackets and paste it into any AI chat."), () => toast("Couldn't copy. Select the text instead.")) } }, "Copy");
   $("#set-companies").replaceChildren(...[
-    el("p", { class: "hint" }, `pinpoint always scans America's 500 largest companies and ${groupSize(TECH)} tech and security companies. `,
+    el("p", { class: "hint" }, `pinpoint always scans America's 500 largest companies, ${groupSize(TECH)} tech and security companies and ${groupSize(PRIVATE)} large private companies. `,
       mine.length ? `You've added ${plural(mine.length, "company", "companies")}${gs.length ? ` in ${gs.length === 1 ? `the group “${gs[0]}”` : `${gs.length} groups`}` : ""}. Remove one from its row on the ` : "Companies you add show up on the ", el("a", { href: "#companies" }, "Companies tab"), "."),
     el("p", {}, "Give a name and a website for each company, one per line. A careers page and a group name are optional: pinpoint finds the careers page itself, and companies without a group go into “My companies”."),
     el("details", { class: "ai" }, el("summary", {}, "Get a list from an AI chat or a spreadsheet"),
@@ -593,8 +643,8 @@ function drawLists() {
   const byId = new Map(state.companies.map((c) => [c.id, c]));
   box.replaceChildren(
     state.lists.length ? el("ul", { class: "lists" }, ...state.lists.map((l) => {
-      const names = l.companies.map((i) => byId.get(i)?.name).filter(Boolean), out = l.companies.filter((i) => byId.get(i)?.skip).length;
-      return el("li", {}, el("div", {}, el("b", {}, l.name), el("p", { class: "hint" }, `${plural(l.companies.length, "company", "companies")}: ${names.slice(0, 6).join(", ")}${names.length > 6 ? ` and ${names.length - 6} more` : ""}${out ? `. ${out} left out of scans, so skipped.` : ""}`)),
+      const names = l.companies.map((i) => byId.get(i)?.name).filter(Boolean), out = l.companies.filter((i) => byId.get(i)?.skip).length, bad = l.companies.filter((i) => byId.get(i) && gone(byId.get(i)) && !byId.get(i).skip).length;
+      return el("li", {}, el("div", {}, el("b", {}, l.name), el("p", { class: "hint" }, `${plural(l.companies.length, "company", "companies")}: ${names.slice(0, 6).join(", ")}${names.length > 6 ? ` and ${names.length - 6} more` : ""}${out ? `. ${out} left out of scans, so skipped.` : ""}${bad ? `${out ? " " : ". "}${bad} unreachable, so skipped.` : ""}`)),
         el("div", { class: "do-row" }, el("button", { type: "button", on: { click: () => openList(l) } }, "Edit"),
           el("button", { type: "button", on: { click: () => deleteList(l) } }, "Delete")));
     })) : el("p", { class: "hint" }, "No lists yet."),
@@ -700,15 +750,17 @@ async function poll() {
       if (++n % 4 === 0 && state.scan.done !== before && !state.open.size) await refresh();
     } while (state.scan.running);
     await refresh(); drawScan(); drawGap(); settingsAfterScan();
-    const s = state.scan; if (s.scope !== "one") toast(s.stopped ? "Scan stopped. Everything read so far is saved." : `${s.scope === "auto" ? "Scheduled scan" : "Scan"} finished: ${plural(s.new, "new job")}.`);
-    else { const c = s.status || {}; toast(c.ok || c.partial ? `Read. ${plural(s.found, "matching job")} found.` : "That site still couldn't be read. See the reason in the list."); }
+    const s = state.scan, aside = s.set_aside ? ` ${plural(s.set_aside, "company is", "companies are")} now on the Unreachable list.` : "";
+    if (s.scope === "unreachable") { const ok = (s.status?.ok || 0) + (s.status?.partial || 0); toast(`${s.stopped ? "Stopped. " : ""}${ok} of ${s.total} could be read${ok ? " and went back to normal scans" : ""}.`); }
+    else if (s.scope !== "one") toast((s.stopped ? "Scan stopped. Everything read so far is saved." : `${s.scope === "auto" ? "Scheduled scan" : "Scan"} finished: ${plural(s.new, "new job")}.`) + aside);
+    else { const c = s.status || {}; toast(c.ok || c.partial ? `Read. ${plural(s.found, "matching job")} found.` : `That site still couldn't be read. See the reason in the list.${aside}`); }
   } catch { toast("Lost contact with the app. Is it still running in the terminal?"); } finally { polling = false; }
 }
 async function refresh() {
   const [a, b, c, d, g] = await Promise.all([api("/api/jobs"), api("/api/companies"), api("/api/schedule"), api("/api/lists"), api("/api/general")]);
   state.schedule = c; state.lists = d.lists; state.general = g; state.jobs = a.jobs; syncCats(a.categories); state.last = a.last_scan;
   const waiting = new Set(seenQueue); for (const j of state.jobs) { if (waiting.has(j.id)) j.new = false; if (j.new) state.fresh.add(j.id); }
-  state.companies = b.companies.sort((x, y) => x.name.localeCompare(y.name)); drawScope();
+  state.goneAfter = b.unreachable_after; state.companies = b.companies.sort((x, y) => x.name.localeCompare(y.name)); drawScope();
   if (document.activeElement?.form !== $("#f")) buildFilters();
   drawJobs(); if (!$("#view-companies").hidden) drawCompanies(); if (!$("#view-settings").hidden && !$("#set-companies").contains(document.activeElement)) drawImport();
   if (!$("#view-applied").hidden && !$("#view-applied").contains(document.activeElement)) drawApplied();

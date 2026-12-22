@@ -1,6 +1,6 @@
 # pinpoint
 
-Searches the career sites of 695 companies for the jobs you choose: the 500 largest US companies (2026 list), 195 tech and security companies, and any others you add. It shows them in a web app on your own machine. It comes set up for security roles (vulnerability management, application security, GRC and related work), and every search term can be changed. Nothing is sent anywhere except the requests to the career sites.
+Searches the career sites of 718 companies for the jobs you choose: the 500 largest US companies (2026 list), 195 tech and security companies, 23 large private companies, and any others you add. It shows them in a web app on your own machine. It comes set up for security roles (vulnerability management, application security, GRC and related work), and every search term can be changed. Nothing is sent anywhere except the requests to the career sites.
 
 ## Run it
 
@@ -51,17 +51,18 @@ Broad word first: many sites return their whole list for "security" within the l
 
 ## Day to day
 
-- **Jobs tab.** Click a title to open the details and the description. **Save** and **Hide** are on every card, and **Collapse** at the bottom folds an open job back up. The **Show** menu picks what's listed: everything except hidden jobs (the default), everything except hidden and applied ones, or only your saved, applied or hidden jobs. To bring a hidden job back, choose **Hidden** and press **Unhide**. After any of these, **Undo** appears at the bottom for ten seconds.
+- **Jobs tab.** Click a title to open the details and the description. **Save** and **Hide** are on every card, and **Collapse** at the bottom folds an open job back up. The **Show** menu picks what's listed: everything except hidden jobs (the default), everything except hidden and applied ones, or only your saved, applied or hidden jobs. To bring a hidden job back, choose **Hidden** and press **Unhide**. After any of these, **Undo** appears at the bottom for ten seconds. Marking a job as applied also folds it up.
 - **New jobs.** The number beside **Jobs** counts postings you haven't seen yet, in the types of work you have ticked. A posting counts as seen once its card has been on screen for a second. Tick **Only new since you last looked** to list just those, or press **Mark all as seen**.
 - **Repeated postings.** Postings with the same title, employer and work mode share one card. Open it to see each one, with its own link and **Mark as applied**. **Save** and **Hide** on the card cover all of them. Untick **Group repeated postings** to list them one by one.
 - **Applied tab.** Every job you mark as applied, with the date you applied, Yes/No buttons for whether the company contacted you and whether you had an interview, and a status (In progress, Offer, Rejected, Withdrawn). **Notes and description** holds your own notes and the job description as the app saved it, which stays after the posting is taken down. After 14 days without an answer a reminder appears. **I followed up** restarts that count. **Download a backup** saves all your marks to a file, and **Restore from a backup** puts them back.
 - **Automatic backups.** The app also saves your marks to `data/backups` when you change something, and before every update and restore. It keeps the last 10 days with changes. Restore any of them on the Applied tab. They are on the same disk as the app, so download a backup now and then too.
 - **Where to look.** With **USA only** (the default), jobs whose offices are all outside the US are left off the Jobs tab. Jobs that don't say where they are stay listed. **Whole world** lists everything and brings back the Country filter. Scans read every posting either way, so switching takes effect at once.
 - **Scan schedule.** Scans run only when you press **Scan**, unless you choose every 4, 8, 12 or 24 hours. Scheduled scans run only while the app is running and the computer is awake. Please keep it to a few scans a day: every copy of this app scanning more often is how career sites come to block it.
-- **Scanning part of the list.** The menu next to **Scan** offers every company, each group (Largest US companies, Tech & security, and any groups you add) and your scan lists.
+- **Scanning part of the list.** The menu next to **Scan** offers every company, each group (Largest US companies, Tech & security, Large private companies, and any groups you add) and your scan lists.
 - **Scan lists.** Group companies you care about, then pick the list in the menu next to **Scan**.
 - **One company's jobs.** On the Companies tab, click a company's name to see only its jobs. Press **×** beside the job count to see every company again.
 - **Leaving companies out.** On the Companies tab, untick **In scans** for companies you never want scanned. Companies you added can also be removed there.
+- **Failing and unreachable companies.** The Companies tab counts each company's failed scans in a row. **Failing** lists those with 1 to 4, and **Unreachable** those with 5 or more, each with the reasons. Scans pass over unreachable companies, scheduled ones included. **Try again** (or **Try all again**) scans them now, and any that can be read go back to normal scans. **Remove from list** also puts a company back, with its count at zero. Saving a new address with **Set page** does the same. A company isn't counted as failing when the app skipped it because Workday was refusing everyone, or when your own connection was down.
 - **Reset all settings** at the bottom of Search settings puts every setting back to how the app came, after asking first. Your jobs, applications and marks are kept.
 
 ## Adding companies
@@ -96,7 +97,7 @@ Added companies are stored in `data/jobs.db`, so app updates never remove them, 
 
 ```
 config/companies.json ─► scan.py ─► discover.py   which hiring platform is behind this careers page?
-  695 built-in companies,  │    └─► adapters.py   one adapter per platform, 19 in all
+  718 built-in companies,  │    └─► adapters.py   one adapter per platform, 19 in all
   plus the ones you add,   │    └─► http.py       pacing, robots.txt, block detection, address checks
   each with places to look ▼
                        classify.py   category, office location, remote / hybrid / on-site

@@ -139,6 +139,7 @@ class Client:
         self._robots: dict[str, asyncio.Future] = {}
         self._dns_ok: dict[str, bool] = {}
         self.requests = 0
+        self.answered = False  # has any site answered at all? If not, it's probably our own connection that is down
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -189,6 +190,7 @@ class Client:
     # -- transport
     async def _exchange(self, method: str, url: str, body, headers, max_body: int):
         async with self._http.stream(method, url, content=body, headers=headers) as r:
+            self.answered = True
             chunks, size = [], 0
             async for c in r.aiter_bytes():
                 size += len(c)

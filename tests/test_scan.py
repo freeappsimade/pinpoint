@@ -217,7 +217,7 @@ def test_api_search(api):
 
 def test_api_companies(api):
     c = api.get("/api/companies").json()["companies"]
-    assert len(c) == 695 and all(x["links"] and all(l["url"].startswith("https://") for l in x["links"]) for x in c)
+    assert len(c) == 718 and all(x["links"] and all(l["url"].startswith("https://") for l in x["links"]) for x in c)
     assert api.post("/api/companies/1/source", json={"url": "http://x.com"}, headers=H).status_code == 400
     assert api.post("/api/companies/1/source", json={"url": "jobs.x.com"}, headers=H).status_code == 200
     assert api.post("/api/companies/9999/source", json={"url": "jobs.x.com"}, headers=H).status_code == 404
@@ -228,11 +228,11 @@ def test_registry_is_complete():
     from app.adapters import SEARCH, search_link
     need = {"workday": {"host", "tenant", "site"}, "oracle": {"host", "site"}, "phenom": {"url", "prefix"}, "eightfold": {"host", "domain"}, "radancy": {"host"},
             "successfactors": {"base"}, "icims": {"host"}, "jibe": {"host"}, "smartrecruiters": {"slug"}, "greenhouse": {"slug"}, "avature": {"url"}, "taleo": {"host", "section"}, "manual": {"url"}}
-    assert len(cs) == 695 and len({c["id"] for c in cs}) == 695 and len({c["name"] for c in cs}) == 695
+    assert len(cs) == 718 and len({c["id"] for c in cs}) == 718 and len({c["name"] for c in cs}) == 718
     groups = __import__("collections").Counter(c["group"] for c in cs)
-    assert groups == {"Largest US companies": 500, "Tech & security": 195}
+    assert groups == {"Largest US companies": 500, "Tech & security": 195, "Large private companies": 23}
     from app.companies import name_key, registrable
-    assert len({registrable(c["domain"]) for c in cs}) == 695 and len({name_key(c["name"]) for c in cs}) == 695  # no company twice
+    assert len({registrable(c["domain"]) for c in cs}) == 718 and len({name_key(c["name"]) for c in cs}) == 718  # no company twice
     for c in cs:
         assert c["sources"], c["name"]
         for s in c["sources"]:

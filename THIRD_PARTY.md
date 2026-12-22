@@ -1,6 +1,6 @@
 # Third-party material
 
-**Company list.** The “Largest US companies” group follows a 2026 ranking of the 500 largest US companies by revenue; ranks are not used. The “Tech & security” group was put together for this project from public information. This project is independent and not affiliated with, or endorsed by, any publisher of a ranking or any company listed.
+**Company list.** The “Largest US companies” group follows a 2026 ranking of the 500 largest US companies by revenue; ranks are not used. The “Tech & security” and “Large private companies” groups were put together for this project from public information; the second holds large privately owned US companies whose career sites the app could read when they were added. This project is independent and not affiliated with, or endorsed by, any publisher of a ranking or any company listed.
 
 **Career board addresses** in `config/companies.json` were matched from two open datasets, then edited by hand:
 

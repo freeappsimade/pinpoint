@@ -95,9 +95,9 @@ async def scan(top: int | None, only: str | None) -> None:
     if only:
         cos = [c for c in cos if only.lower() in c["name"].lower()]
     cos = cos[:top] if top else cos
-    if not only:  # naming a company scans it even if it was left out
+    if not only:  # naming a company scans it even if it was left out or is unreachable
         with store.db() as con:
-            out = store.left_out(con)
+            out = store.passed_over(con)
         cos = [c for c in cos if c["id"] not in out]
     if not cos:
         sys.exit("No company matches.")

@@ -66,11 +66,12 @@ def db():
 # Columns added since the first version. matched=0 is a posting the filters currently drop: it is kept so that a
 # filter change can bring it back at once. stamp says which filters a posting was last sorted under. skip=1 is a company
 # the user left out of scans. applied_on, contacted and interview track an application (date, and 1/0 for yes/no), and so
-# do outcome ('' while open), notes and followed_up (date). seen=1 is a posting that has been on screen.
+# do outcome ('' while open), notes and followed_up (date). seen=1 is a posting that has been on screen. fails counts a
+# company's failed scans since it was last read, and fail_log holds the latest of them: [{at, status, why}].
 ADDED = {"jobs": {"matched": "INTEGER NOT NULL DEFAULT 1", "stamp": "TEXT NOT NULL DEFAULT ''", "applied_on": "TEXT",
                   "contacted": "INTEGER NOT NULL DEFAULT 0", "interview": "INTEGER NOT NULL DEFAULT 0",
                   "outcome": "TEXT NOT NULL DEFAULT ''", "notes": "TEXT NOT NULL DEFAULT ''", "followed_up": "TEXT", "seen": "INTEGER NOT NULL DEFAULT 0"},
-         "boards": {"plan": "TEXT", "skip": "INTEGER NOT NULL DEFAULT 0"}}
+         "boards": {"plan": "TEXT", "skip": "INTEGER NOT NULL DEFAULT 0", "fails": "INTEGER NOT NULL DEFAULT 0", "fail_log": "TEXT"}}
 
 
 def _backup_before_update(con) -> None:
@@ -98,6 +99,9 @@ def init() -> None:
                     if name == "seen":  # an update: what earlier scans found has been there to look at, so only the last scan's finds are new
                         con.execute("UPDATE jobs SET seen=1 WHERE first_scan IS NULL OR first_scan < "
                                     "(SELECT COALESCE(MAX(id), 0) FROM scans WHERE finished IS NOT NULL AND scope<>'one')")
+                    if name == "fail_log":  # an update: the last scan's failures are the first ones counted
+                        count_failures(con, [r[0] for r in con.execute("SELECT company_id FROM boards WHERE status IN ('failed','blocked','robots') "
+                                                                       "AND message NOT LIKE '%skipped for the rest of this scan%'")])
         if pref(con, "app_version") != __version__:
             set_pref(con, "app_version", __version__)
         con.execute("CREATE INDEX IF NOT EXISTS jobs_shown ON jobs(active, matched)")
@@ -178,6 +182,30 @@ def set_pref(con, key: str, value) -> None:
 def left_out(con) -> set[int]:
     """Companies the user chose to leave out of scans."""
     return {r[0] for r in con.execute("SELECT company_id FROM boards WHERE skip=1")}
+
+
+UNREACHABLE, FAIL_LOG = 5, 10  # failed scans in a row before a company is set aside; how many of them to remember
+
+
+def unreachable(con) -> set[int]:
+    """Companies whose last scans all failed. Scans pass over them until they are tried again on purpose."""
+    return {r[0] for r in con.execute("SELECT company_id FROM boards WHERE fails>=?", (UNREACHABLE,))}
+
+
+def passed_over(con) -> set[int]:
+    """Every company a normal scan leaves alone."""
+    return left_out(con) | unreachable(con)
+
+
+def count_failures(con, ids) -> int:
+    """Add one failed scan to each company, with the reason it was just given. Returns how many became unreachable."""
+    crossed = 0
+    for i in ids:
+        b = board(con, i)
+        log = json.loads(b["fail_log"] or "[]") + [{"at": b["checked_at"], "status": b["status"], "why": b["message"]}]
+        save_board(con, i, fails=b["fails"] + 1, fail_log=json.dumps(log[-FAIL_LOG:], ensure_ascii=False))
+        crossed += b["fails"] + 1 == UNREACHABLE
+    return crossed
 
 
 def board(con, company_id: int) -> dict:

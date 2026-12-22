@@ -103,7 +103,7 @@ def jobs(_req: Request):
         # a company left out of scans, or removed, isn't read any more, so its jobs would go stale: show only the ones marked
         rows = con.execute("SELECT * FROM jobs WHERE active=1 AND matched=1 AND company_id NOT IN (SELECT company_id FROM boards WHERE skip=1)"
                            " AND company_id NOT IN (SELECT id FROM added_companies WHERE removed=1) OR mark IN ('saved','applied')").fetchall()
-        scans = con.execute("SELECT * FROM scans WHERE finished IS NOT NULL AND scope<>'one' ORDER BY id DESC").fetchall()
+        scans = con.execute("SELECT * FROM scans WHERE finished IS NOT NULL AND scope NOT IN ('one','unreachable') ORDER BY id DESC").fetchall()
     last, first = (dict(scans[0]), scans[-1]["id"]) if scans else (None, None)
     # "new" means it hasn't been on your screen yet. After the very first scan that is everything, so nothing is flagged
     new = lambda r: bool(not r["seen"] and first is not None and (r["first_scan"] or 0) > first)  # noqa: E731
@@ -321,8 +321,9 @@ def coverage(_req: Request):
         first = next((s for s in c["sources"] if s["ats"] != "auto"), c["sources"][0])
         out.append({"id": c["id"], "name": c["name"], "group": c["group"], "added": c["added"], "domain": c["domain"], "status": b.get("status") or "never", "message": b.get("message") or "",
                     "platform": b.get("platform") or PLATFORM[first["ats"]], "jobs": counts.get(c["id"], 0), "checked_at": b.get("checked_at"),
-                    "user_url": b.get("user_url"), "links": links_for(c, b, searches), "skip": bool(b.get("skip"))})
-    return JSONResponse({"companies": out})
+                    "user_url": b.get("user_url"), "links": links_for(c, b, searches), "skip": bool(b.get("skip")),
+                    "fails": b.get("fails") or 0, "fail_log": json.loads(b.get("fail_log") or "[]")})
+    return JSONResponse({"companies": out, "unreachable_after": store.UNREACHABLE})
 
 
 async def set_source(req: Request):
@@ -336,7 +337,8 @@ async def set_source(req: Request):
         if p.scheme != "https" or not p.hostname or "." not in p.hostname or len(url) > 500:
             raise HTTPException(400, "Enter the full https:// address of the careers page")
     with store.db() as con:
-        store.save_board(con, cid, user_url=url or None, discovered=None, discovered_at=None, careers_page=None)
+        # another address is a fresh start, so failures at the old one no longer count
+        store.save_board(con, cid, user_url=url or None, discovered=None, discovered_at=None, careers_page=None, fails=0, fail_log=None)
     return JSONResponse({"ok": True})
 
 
@@ -350,6 +352,18 @@ async def set_skip(req: Request):
     with store.db() as con:
         for i in dict.fromkeys(ids):
             store.save_board(con, i, skip=int(d["skip"]))
+    return JSONResponse({"ok": True})
+
+
+async def clear_failures(req: Request):
+    """Take companies off the failing and unreachable lists: the count starts again at zero and normal scans include them."""
+    ids = (await body(req)).get("ids")
+    known = lookup(removed=False)
+    if not isinstance(ids, list) or not ids or not all(type(i) is int and i in known for i in ids):
+        raise HTTPException(400, "Expected company ids")
+    with store.db() as con:
+        for i in dict.fromkeys(ids):
+            store.save_board(con, i, fails=0, fail_log=None)
     return JSONResponse({"ok": True})
 
 
@@ -508,7 +522,7 @@ def schedule() -> dict:
     company or of one of your lists don't count, so they never push the full scan back."""
     with store.db() as con:
         hours = store.pref(con, "scan_every_hours", 0)
-        r = con.execute("SELECT finished FROM scans WHERE finished IS NOT NULL AND scope NOT IN ('one','details','list') ORDER BY finished DESC LIMIT 1").fetchone()
+        r = con.execute("SELECT finished FROM scans WHERE finished IS NOT NULL AND scope NOT IN ('one','details','list','unreachable') ORDER BY finished DESC LIMIT 1").fetchone()
     if hours not in EVERY:  # saved by an earlier version that offered "every hour"
         hours = next((h for h in EVERY if h >= hours), EVERY[-1]) if isinstance(hours, int) and hours > 0 else 0
     last = _utc(r[0]) if r else None
@@ -523,7 +537,7 @@ def run_if_due(now: datetime | None = None) -> bool:
     if not s["next"] or scanner.running or _utc(s["next"]) > (now or datetime.now(timezone.utc)):
         return False
     with store.db() as con:
-        out = store.left_out(con)
+        out = store.passed_over(con)
     return scanner.start([c for c in store.companies() if c["id"] not in out], "auto")
 
 
@@ -633,6 +647,12 @@ async def scan_start(req: Request):
         with store.db() as con:
             want = {r[0] for r in con.execute("SELECT DISTINCT company_id FROM jobs WHERE active=1 AND matched=1 AND detailed=0")}
         todo = [c for c in cos if c["id"] in want]
+    elif scope == "unreachable":  # try the ones that kept failing again
+        with store.db() as con:
+            want = store.unreachable(con)
+        todo = [c for c in cos if c["id"] in want]
+        if not todo:
+            raise HTTPException(400, "No company is on the unreachable list")
     elif scope == "one" and isinstance(d.get("id"), int):
         todo = [by[d["id"]]] if d["id"] in by else []
     elif scope == "list" and isinstance(d.get("id"), str):
@@ -644,9 +664,9 @@ async def scan_start(req: Request):
         raise HTTPException(400, "Unknown scope")
     if scope != "one":  # scanning a single company is an explicit request, so it goes ahead either way
         with store.db() as con:
-            out = store.left_out(con)
+            out = store.left_out(con) if scope == "unreachable" else store.passed_over(con)
         if todo and all(c["id"] in out for c in todo):
-            raise HTTPException(400, "Every company in that choice is left out of scans. Tick some on the Companies tab.")
+            raise HTTPException(400, "Every company in that choice is left out of scans or unreachable. See the Companies tab.")
         todo = [c for c in todo if c["id"] not in out]
     if not todo:
         raise HTTPException(400, "Nothing to scan")
@@ -793,7 +813,7 @@ app = Starlette(routes=[
     Route("/", index), Route("/api/jobs", jobs), Route("/api/search", search), Route("/api/jobs/{id:int}", job), Route("/api/jobs/{id:int}/mark", mark, methods=["POST"]),
     Route("/api/jobs/{id:int}/application", application, methods=["POST"]), Route("/api/marks", mark_many, methods=["POST"]), Route("/api/seen", seen, methods=["POST"]),
     Route("/api/companies", coverage), Route("/api/companies/{id:int}/source", set_source, methods=["POST"]),
-    Route("/api/companies/skip", set_skip, methods=["POST"]),
+    Route("/api/companies/skip", set_skip, methods=["POST"]), Route("/api/companies/clear-failures", clear_failures, methods=["POST"]),
     Route("/api/companies/check", companies_check, methods=["POST"]), Route("/api/companies/add", companies_add, methods=["POST"]),
     Route("/api/companies/remove", companies_remove, methods=["POST"]),
     Route("/api/schedule", schedule_get), Route("/api/schedule", schedule_set, methods=["POST"]),

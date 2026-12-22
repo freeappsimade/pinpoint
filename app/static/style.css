@@ -239,3 +239,10 @@ td .note { color: var(--ink); white-space: pre-line; display: -webkit-box; -webk
 td button.text { font-size: 0.94rem; }
 .appmore > td { border-top: 0; padding: 0; } .appmore .more { padding-top: 0.2rem; }
 .appmore textarea { width: 100%; font: inherit; padding: 0.6rem 0.7rem; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: inherit; resize: vertical; }
+
+/* Companies whose scans keep failing */
+.fails { font-weight: 650; color: var(--onsite); font-size: 0.94rem; }
+.reasons { list-style: none; margin: 0.2rem 0 0; padding: 0; display: grid; gap: 0.3rem; max-width: 30rem; } .reasons small { display: block; color: var(--soft); font-size: 0.92rem; overflow-wrap: anywhere; }
+table.failing :is(th, td):is(:nth-child(3), :nth-child(5)):not([colspan]) { display: none; }
+table.failing { min-width: 46rem; } table.failing th:nth-child(4) { width: 44%; } table.failing .reasons { max-width: none; }
+table.failing td.links a { display: block; } table.failing td.do button { display: block; width: 100%; margin: 0 0 0.35rem; }
