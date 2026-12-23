@@ -253,7 +253,72 @@ def _insert(con, doc: dict, summary: str, origin: str) -> int:
     rev = con.execute("INSERT INTO filter_revs(saved_at,doc,summary,origin) VALUES(?,?,?,?)",
                       (store.now(), json.dumps(doc, ensure_ascii=False), summary, origin)).lastrowid
     con.execute("DELETE FROM filter_revs WHERE rev <= ?", (rev - KEEP_REVS,))
+    _know(con, [doc])
     return rev
+
+
+# ---------------------------------------------------------------- new defaults, offered to people with their own settings
+
+# What the defaults held before the app began keeping track (1.8.0). These are never offered as new.
+FIRST_TYPES = {"vuln", "appsec", "prodsec", "grc", "other"}
+FIRST_TERMS = {"vulnerability management", "application security", "product security", "penetration testing", "grc", "cybersecurity", "information security",
+               "technology risk", "devsecops", "red team", "fedramp", "it audit", "it controls"}
+
+
+def _known(con) -> tuple[set, set]:
+    """Types of work and search terms this copy has had or been offered. One that was deleted since isn't new."""
+    k = store.pref(con, "known_defaults")
+    if k:
+        return set(k["types"]), set(k["terms"])
+    types, terms = set(FIRST_TYPES), set(FIRST_TERMS)
+    for r in con.execute("SELECT doc FROM filter_revs"):
+        try:
+            doc = validate(json.loads(r["doc"]))[0]
+        except ValueError:
+            doc = None
+        if doc:
+            types |= {c["id"] for c in doc["categories"]}
+            terms |= {t["term"].lower() for t in doc["search"]["terms"]}
+    return types, terms
+
+
+def _know(con, docs: list[dict]) -> None:
+    types, terms = _known(con)
+    for d in docs:
+        types |= {c["id"] for c in d["categories"]}
+        terms |= {t["term"].lower() for t in d["search"]["terms"]}
+    store.set_pref(con, "known_defaults", {"types": sorted(types), "terms": sorted(terms)})
+
+
+def _unseen(con) -> tuple[list[dict], list[dict]]:
+    """Types of work and search terms in the defaults that this copy has never had. Someone with their own settings
+    doesn't get new defaults by themselves, because the app can't tell what they would want changed."""
+    types, terms = _known(con)
+    doc, new = rules().doc, validate(defaults())[0]
+    ids, labels, have = {c["id"] for c in doc["categories"]}, {c["label"].lower() for c in doc["categories"]}, {t["term"].lower() for t in doc["search"]["terms"]}
+    return ([c for c in new["categories"] if c["id"] not in types | ids and c["label"].lower() not in labels],
+            [t for t in new["search"]["terms"] if t["term"].lower() not in terms | have])
+
+
+def whats_new() -> dict:
+    with store.db() as con:
+        cats, terms = _unseen(con)
+    return {"types": [c["label"] for c in cats], "terms": [t["term"] for t in terms]}
+
+
+def answer_new(add: bool) -> dict:
+    """Add what is new to the settings in force, leaving the rest of them alone, or stop offering it."""
+    with store.db() as con:
+        cats, terms = _unseen(con)
+        if not add:
+            _know(con, [validate(defaults())[0]])
+    doc, rev = json.loads(json.dumps(rules().doc)), rules().rev
+    if add:
+        at = next((i for i, c in enumerate(doc["categories"]) if c["catch_all"]), len(doc["categories"]))
+        doc["categories"][at:at] = cats
+        doc["search"]["terms"] += terms
+    done = save(doc, rev)
+    return {**done, "was": rev, "types": cats if add else [], "new_terms": terms if add else []}
 
 
 def activate() -> None:

@@ -738,6 +738,22 @@ def filters_get(_req: Request):
     return JSONResponse({**filters.snapshot(), "scanning": scanner.running})
 
 
+def filters_new(_req: Request):
+    return JSONResponse(filters.whats_new())
+
+
+async def filters_answer(req: Request):
+    d = await body(req)
+    if not isinstance(d.get("add"), bool):
+        raise HTTPException(400, "Say whether to add them")
+    try:
+        return JSONResponse({**await run_in_threadpool(filters.answer_new, d["add"]), "scanning": scanner.running})
+    except filters.Invalid as e:  # no room left: the limits on types and terms
+        raise HTTPException(422, str(e)) from None
+    except filters.Conflict:
+        raise HTTPException(409, "These settings were just saved in another tab. Try again.") from None
+
+
 async def filters_save(req: Request):
     d = await filter_body(req)
     if not isinstance(d.get("base_rev"), int):
@@ -832,6 +848,7 @@ app = Starlette(routes=[
     Route("/api/general", general_get), Route("/api/general", general_set, methods=["POST"]), Route("/api/settings/reset", reset_all, methods=["POST"]),
     Route("/api/scan", scan_status), Route("/api/scan", scan_start, methods=["POST"]), Route("/api/scan/stop", scan_stop, methods=["POST"]),
     Route("/api/filters", filters_get), Route("/api/filters", filters_save, methods=["POST"]),
+    Route("/api/filters/new", filters_new), Route("/api/filters/new", filters_answer, methods=["POST"]),
     Route("/api/filters/preview", filters_preview, methods=["POST"]), Route("/api/filters/try", filters_try, methods=["POST"]),
     Route("/api/filters/dropped", filters_dropped, methods=["POST"]), Route("/api/filters/file", filters_file, methods=["POST"]),
     Route("/api/filters/version/{rev:int}", filters_version),

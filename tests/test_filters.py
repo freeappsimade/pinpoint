@@ -425,6 +425,85 @@ def test_untouched_defaults_follow_new_versions_but_edits_do_not(on, monkeypatch
     assert "mine" in rules().doc["drop"]
 
 
+def before_ir():
+    """The defaults as they were before incident response and threat hunting, with a change of the user's own."""
+    d = filters.defaults()
+    d["categories"] = [c for c in d["categories"] if c["id"] not in ("ir", "hunt")]
+    d["search"]["terms"] = [t for t in d["search"]["terms"] if t["term"] not in ("incident response", "threat hunting")]
+    cat(d, "grc")["title"].append("my phrase")
+    return d
+
+
+def stored(*docs, origin="user"):
+    with store.db() as con:
+        con.execute("DELETE FROM prefs WHERE key='known_defaults'")
+        con.execute("DELETE FROM filter_revs")
+        con.executemany("INSERT INTO filter_revs(saved_at,doc,summary,origin) VALUES('2026-12-20T00:00:00Z',?,'x',?)", [(json.dumps(d), origin) for d in docs])
+    filters.activate()
+
+
+NEW = {"types": ["Incident response", "Threat hunting (mid-level)"], "terms": ["incident response", "threat hunting"]}
+NONE = {"types": [], "terms": []}
+
+
+def test_new_defaults_are_offered_to_people_with_their_own_settings(on):
+    assert filters.whats_new() == NONE  # a new copy already has them
+    stored(before_ir())
+    assert filters.whats_new() == NEW and "ir" not in rules().labels
+    old = D()
+    r = filters.answer_new(True)
+    assert r["changed"] and r["rescan"] and filters.whats_new() == NONE
+    assert [c["id"] for c in D()["categories"]] == ["vuln", "appsec", "prodsec", "grc", "ir", "hunt", "other"] and "my phrase" in cat(D(), "grc")["title"]
+    assert {**D(), "categories": 0, "search": 0} == {**old, "categories": 0, "search": 0} and D()["search"]["terms"][:13] == old["search"]["terms"]
+    assert filters.answer_new(True)["changed"] is False
+    filters.save(old, rules().rev)  # taking them out again, or loading an older version, isn't a reason to ask again
+    filters.activate()
+    assert filters.whats_new() == NONE
+
+
+def test_new_defaults_can_be_turned_down_for_good(on):
+    stored(before_ir())
+    was = rules().rev
+    r = filters.answer_new(False)
+    assert not r["changed"] and rules().rev == was and filters.whats_new() == NONE and "ir" not in rules().labels
+    filters.activate()
+    assert filters.whats_new() == NONE
+
+
+def test_only_what_was_never_there_is_offered(on, monkeypatch):
+    mine = before_ir()
+    mine["categories"] = [c for c in mine["categories"] if c["id"] != "vuln"]  # deleted by the user
+    mine["categories"].append({**cat(filters.defaults(), "ir"), "id": "incident-response", "label": "incident response"})  # made by hand
+    mine["search"]["terms"] = [{"term": "Threat Hunting", "on": False}]
+    stored(mine)
+    assert filters.whats_new() == {"types": ["Threat hunting (mid-level)"], "terms": ["incident response"]}
+    stored(filters.defaults(), before_ir())  # had them once, went back
+    assert filters.whats_new() == NONE
+    later = filters.defaults()
+    later["categories"].insert(0, {**cat(later, "ir"), "id": "cloud", "label": "Cloud security"})
+    monkeypatch.setattr(filters, "defaults", lambda: copy.deepcopy(later))
+    assert filters.whats_new() == {"types": ["Cloud security"], "terms": []}  # the next update is offered too
+
+
+def test_people_on_the_defaults_get_new_ones_without_being_asked(on):
+    d = before_ir()
+    cat(d, "grc")["title"].remove("my phrase")
+    stored(d, origin="default")
+    assert "ir" in rules().labels and filters.whats_new() == NONE
+
+
+def test_the_offer_says_so_when_there_is_no_room(api):
+    d = before_ir()
+    d["categories"] += [{**cat(d, "grc"), "id": f"x{i}", "label": f"X {i}"} for i in range(15)]
+    stored(d)
+    assert api.get("/api/filters/new").json() == NEW
+    assert api.post("/api/filters/new", json={"add": True}).status_code == 403 and api.post("/api/filters/new", json={}, headers=H).status_code == 400
+    r = api.post("/api/filters/new", json={"add": True}, headers=H)
+    assert r.status_code == 422 and "Too many categories" in r.json()["error"] and api.get("/api/filters/new").json() == NEW
+    r = api.post("/api/filters/new", json={"add": False}, headers=H)
+    assert r.status_code == 200 and api.get("/api/filters/new").json() == NONE
+
+
 def test_stored_language_copies_are_folded_into_one_keeping_marks():
     url = "https://careers.acme.com{}/senior-vulnerability-management-analyst/job/R-98922"
     with store.db() as con:

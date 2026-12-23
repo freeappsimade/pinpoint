@@ -800,6 +800,7 @@ async function refresh() {
   drawJobs(); if (!$("#view-companies").hidden) drawCompanies(); if (!$("#view-settings").hidden && !$("#set-companies").contains(document.activeElement)) drawImport();
   if (!$("#view-applied").hidden && !$("#view-applied").contains(document.activeElement)) drawApplied();
   if (!$("#view-settings").hidden) { drawLists(); drawGeneral(); }
+  drawOffer();
 }
 /* Each view has its own address (#jobs, #companies/off, #settings), so links to them can be opened in a new tab. */
 function route() {

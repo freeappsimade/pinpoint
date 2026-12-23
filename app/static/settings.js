@@ -306,6 +306,38 @@ async function saveDraft() {
 }
 $("#set-save").addEventListener("click", saveDraft);
 
+/* ---------- new types of work that came with an update ---------- */
+const listOf = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
+let offered = "";
+async function drawOffer() {
+  const box = $("#offer"); let n; try { n = await api("/api/filters/new"); } catch { return; }
+  if (JSON.stringify(n) === offered) return; offered = JSON.stringify(n);  // nothing changed, so leave the buttons (and the cursor) alone
+  box.hidden = !n.types.length && !n.terms.length; if (box.hidden) { box.replaceChildren(); return; }
+  const terms = `the search ${n.terms.length === 1 ? "term" : "terms"} ${listOf(n.terms.map((t) => `“${t}”`))}`;
+  const what = n.types.length ? `the ${n.types.length === 1 ? "type" : "types"} of work ${listOf(n.types)}${n.terms.length ? `, with ${terms}` : ""}` : terms;
+  const button = (text, add, cls) => el("button", { type: "button", class: cls, on: { click: () => answerOffer(add) } }, text);
+  box.replaceChildren(el("p", {}, el("b", {}, "New in this version: "), `${what}. Adding ${n.types.length + n.terms.length === 1 ? "it" : "them"} changes nothing else in your settings.`), button("Add to my settings", true, "primary"), button("No thanks", false, null));
+}
+async function answerOffer(add) {
+  if (S.busy) return;  // a save is on its way
+  const box = $("#offer"); for (const b of box.querySelectorAll("button")) { b.disabled = true; if (add && b.classList.contains("primary")) b.textContent = "Adding, this takes a few seconds…"; }
+  S.busy = true; if (S.draft) drawBar();  // nothing can be saved over it meanwhile
+  try {
+    const r = await api("/api/filters/new", { add });
+    // Unsaved edits, on screen or kept from an earlier visit, get the additions too. Otherwise saving them would take these out again.
+    const join = (d) => {
+      const at = d.categories.findIndex((c) => c.catch_all); d.categories.splice(at < 0 ? d.categories.length : at, 0, ...copy(r.types.filter((c) => !catOf(d, c.id))));
+      d.search.terms.push(...copy(r.new_terms.filter((t) => !d.search.terms.some((x) => x.term.toLowerCase() === t.term.toLowerCase()))));
+    };
+    const kept = load("draft", null);
+    if (S.draft && dirty() && S.base === r.was) { join(S.draft); S.undo = []; S.base = r.rev; S.wrote = { rev: S.base, doc: copy(S.draft) }; save("draft", S.wrote); }
+    else if (!S.draft && kept?.doc && kept.rev === r.was) { join(kept.doc); save("draft", { ...kept, rev: r.rev }); }
+    await refresh(); if (S.draft) { S.undo = []; if (!$("#view-settings").hidden) await openSettings(); }
+    toast(!add ? "Okay. “Use defaults” in Search settings still has them." : `Added.${r.added ? ` ${plural(r.added, "more job")} from earlier scans.` : ""}${r.rescan ? r.scanning ? " A scan is running. Companies it hasn't reached yet will use the new search terms." : " Scan again to use the new search terms." : ""}`);
+  } catch (e) { toast(e.message); } finally { S.busy = false; if (S.draft) drawBar(); }
+  offered = ""; await drawOffer();
+}
+
 /* ---------- reset everything ---------- */
 $("#reset-all").addEventListener("click", () => { $("#reset-lists").checked = false; $("#reset-err").textContent = ""; $("#reset-dlg").showModal(); $("#reset-cancel").focus(); });
 $("#reset-cancel").addEventListener("click", () => $("#reset-dlg").close());

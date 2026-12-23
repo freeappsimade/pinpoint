@@ -47,6 +47,8 @@ Nothing about security is fixed in the code. To search for another kind of job, 
 
 Phrase changes apply as soon as you save, because postings that were dropped are remembered. Before you save, the panel on the right shows which jobs would be added, removed or moved. **Try a title** explains why any title is kept or dropped. The last 50 saves can be loaded again, and **Download a backup** gives you a file to keep.
 
+When an update brings new types of work or search terms, they're added by themselves only if you still use the settings the app came with. If you've changed yours, a notice at the top of the page offers the new ones instead. **Add to my settings** adds them and leaves everything else as you had it. **No thanks** stops the offer.
+
 Broad word first: many sites return their whole list for "security" within the limit, which catches titles no specific phrase would. Where that happens, terms containing the word are skipped. Where the list is too long, the specific terms are used instead.
 
 ## Day to day
