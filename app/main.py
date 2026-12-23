@@ -236,7 +236,8 @@ AREAS = {  # where to look: any mix of these, or none of them for the whole worl
            "Norway", "Poland", "Portugal", "Romania", "Serbia", "Slovakia", "Slovenia", "Spain", "Sweden", "Switzerland", "Ukraine", "United Kingdom"],
 }
 GENERAL = {"region": ["us"], "links": [{"label": "Vulnerability", "term": "vulnerability management"}, {"label": "AppSec", "term": "application security"},
-                     {"label": "GRC", "term": "governance risk compliance"}]}
+                     {"label": "GRC", "term": "governance risk compliance"}, {"label": "Incident response", "term": "incident response"},
+                     {"label": "Threat hunting", "term": "threat hunting"}]}
 LINK_LIMIT, LABEL_LIMIT, TERM_LIMIT = 8, 20, 60
 
 

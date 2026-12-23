@@ -718,9 +718,9 @@ def test_scan_schedule(api, monkeypatch):
 
 def test_search_links(api):
     g = api.get("/api/general").json()
-    assert "name" not in g and [x["label"] for x in g["links"]] == ["Vulnerability", "AppSec", "GRC"] and g["defaults"]["links"] == g["links"]
+    assert "name" not in g and [x["label"] for x in g["links"]] == ["Vulnerability", "AppSec", "GRC", "Incident response", "Threat hunting"] and g["defaults"]["links"] == g["links"]
     co_ = {"name": "Acme", "sources": [{"ats": "workday", "host": "acme.wd5.myworkdayjobs.com", "site": "Careers"}]}
-    assert [x["label"] for x in main.links_for(co_, {})] == ["Vulnerability", "AppSec", "GRC"]
+    assert [x["label"] for x in main.links_for(co_, {})] == ["Vulnerability", "AppSec", "GRC", "Incident response", "Threat hunting"]
     post = lambda j: api.post("/api/general", json=j, headers=H)  # noqa: E731
     assert api.post("/api/general", json={"links": []}).status_code == 403
     for bad in ({"links": "no"}, {"links": [{"label": "", "term": "nurse"}]}, {"links": [{"label": "RN", "term": "nurse*"}]}, {"links": [{"label": "RN", "term": "x"}]},

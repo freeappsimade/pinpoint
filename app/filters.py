@@ -4,7 +4,7 @@ A filter document:
   search.terms        what is typed into each career site
   search.broad        one wide word tried first; terms it fully covers on a site are skipped there
   search.depth        how many results to read per term
-  categories[]        what is kept. title: phrases that are enough on their own. needs_context: phrases that
+  categories[]        what is kept. not_title: a title with one of these never counts as this category. title: phrases that are enough on their own. needs_context: phrases that
                       count only beside one of context_words. description: two different ones add the category
                       to a posting that already matched by title. catch_all: used only when nothing else matches
   drop, drop_unless   titles to throw away, and phrases that rescue them
@@ -144,7 +144,8 @@ def validate(raw) -> tuple[dict | None, list[dict]]:
         ids.add(cid)
         labels.add(label.lower())
         cat = {"id": cid, "label": label, "on": flag(c.get("on"), True), "shown": flag(c.get("shown"), True), "catch_all": flag(c.get("catch_all"), False),
-               "title": phrases(c.get("title"), path + ".title"), "needs_context": phrases(c.get("needs_context"), path + ".needs_context"),
+               "title": phrases(c.get("title"), path + ".title"), "not_title": phrases(c.get("not_title"), path + ".not_title"),
+               "needs_context": phrases(c.get("needs_context"), path + ".needs_context"),
                "description": phrases(c.get("description"), path + ".description", title=False)}
         if cat["on"] and not cat["title"] and not cat["needs_context"]:
             err(path + ".title", f"“{label}” has no title phrases, so it can never match. Add one or turn the category off.")
@@ -236,8 +237,8 @@ def describe(old: dict, new: dict) -> str:
             bits.append(f"turned {c['label']} {'on' if c['on'] else 'off'}")
         if o["shown"] != c["shown"]:
             bits.append(f"{c['label']} {'ticked' if c['shown'] else 'unticked'} by default")
-        for k in ("title", "needs_context", "description"):
-            delta(o[k], c[k], c["label"] + ("" if k == "title" else " (with a context word)" if k == "needs_context" else " descriptions"))
+        for k in ("title", "not_title", "needs_context", "description"):
+            delta(o[k], c[k], c["label"] + ("" if k == "title" else " titles to leave out" if k == "not_title" else " (with a context word)" if k == "needs_context" else " descriptions"))
     bits += [f"deleted category “{c['label']}”" for i, c in oc.items() if i not in nc]
     delta(old["context_words"], new["context_words"], "context words")
     delta(old["drop"], new["drop"], "titles to drop")
@@ -412,7 +413,7 @@ def preview(raw, names: dict[int, str]) -> dict:
     kept_titles, all_titles, n_before, n_after = Counter(), Counter(), 0, 0
     for r in rows:
         was = json.loads(r["categories"]) if r["matched"] else []
-        cats = N.finish(hits_by_title[r["title"]], desc.get(r["id"], ""))
+        cats = N.finish(hits_by_title[r["title"]], desc.get(r["id"], ""), texts[r["title"]])
         all_titles[r["title"]] += 1
         before.update(was)
         after.update(cats)
@@ -427,8 +428,9 @@ def preview(raw, names: dict[int, str]) -> dict:
         (added if not was else removed if not cats else moved).append(item)
     counts: dict[str, Counter] = defaultdict(Counter)
     for c in N.cats:
+        mine = {t: n for t, n in kept_titles.items() if not N.left_out(c["id"], texts[t])}
         for key in ("title", "needs_context"):
-            _count(counts[f"{c['id']}.{key}"], c[key], kept_titles, texts)
+            _count(counts[f"{c['id']}.{key}"], c[key], mine, texts)
     if N.drop:
         _count(counts["drop"], doc["drop"], {t: n for t, n in all_titles.items() if N.drop.search(texts[t])}, texts)
     flat = Counter()

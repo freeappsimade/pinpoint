@@ -42,7 +42,7 @@ Everything about what gets searched and kept is on the **Search settings** tab. 
 Nothing about security is fixed in the code. To search for another kind of job, change the search terms, the types of work, the titles to throw out and, under advanced options, the broad word. **Where to look** (the USA, Canada, Europe or the whole world) and the search links on the Companies tab are set there too.
 
 - **Search terms** are typed into every career site's own job search. A change to these needs a new scan.
-- **Titles to keep** are phrases grouped into categories. Add, rename, switch off or delete categories here.
+- **Titles to keep** are phrases grouped into categories. Add, rename, switch off or delete categories here. Under advanced options a category can also leave out titles with certain words, which is how **Threat hunting (mid-level)** skips senior, lead, manager and junior titles. Those jobs still count as **Other security**.
 - **Titles to drop** win over the ones to keep, unless one of the exceptions also matches.
 
 Phrase changes apply as soon as you save, because postings that were dropped are remembered. Before you save, the panel on the right shows which jobs would be added, removed or moved. **Try a title** explains why any title is kept or dropped. The last 50 saves can be loaded again, and **Download a backup** gives you a file to keep.

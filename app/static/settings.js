@@ -139,6 +139,7 @@ function drawCats() {
         el("div", { class: "ticks adv-only" }, tick(`${key}.on`, "Use this type of work", c.on, set("on")), tick(`${key}.shown`, "Ticked by default on the Jobs page", c.shown, set("shown")),
           tick(`${key}.catch`, "Only when no other type fits", c.catch_all, set("catch_all"))),
         phraseBox(`${key}.title`, pick("title"), "Keep a title with any of these", `New title phrase for ${c.label}`, null, `${c.id}.title`),
+        adv(phraseBox(`${key}.not_title`, pick("not_title"), "But not when the title also has one of these", `New phrase that keeps a title out of ${c.label}`, "For narrowing by level, such as senior or intern. The job can still be kept by another type of work.", null)),
         adv(phraseBox(`${key}.needs_context`, pick("needs_context"), "Keep these only beside a context word", `New phrase for ${c.label} that needs a context word`, "For words that mean other things elsewhere, such as risk or audit. The context words are listed at the end of this section.", `${c.id}.needs_context`)),
         adv(phraseBox(`${key}.description`, pick("description"), "Also count a kept job as this type when its description has two of these", `New description phrase for ${c.label}`, "Only for postings already kept by their title.", null, false)),
         el("p", { class: "err", "data-err": key }), el("button", { type: "button", on: { click: () => { S.open.delete(c.id); edit((d) => { d.categories = d.categories.filter((x) => x.id !== c.id); }); toast(`Deleted ${c.label}. “Undo last change” brings it back.`); } } }, "Delete this type of work")));
@@ -158,7 +159,7 @@ function addCategory(text) {
   const stem = q.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "category"; let id = stem, i = 2;
   while (catOf(S.draft, id) || catOf(S.saved, id)) id = `${stem}-${i++}`;
   S.typed.delete("newcat"); S.notes.delete("newcat"); S.open.add(id);
-  const cat = { id, label, on: true, shown: true, catch_all: false, title: [q], needs_context: [], description: [] };
+  const cat = { id, label, on: true, shown: true, catch_all: false, title: [q], not_title: [], needs_context: [], description: [] };
   edit((d) => { const at = d.categories.findIndex((c) => c.catch_all); d.categories.splice(at < 0 ? d.categories.length : at, 0, cat); });
 }
 function drawVersions() {
@@ -249,8 +250,8 @@ async function tryTitle() {
   if (seq !== trySeq) return;
   if (r.errors.length) { out.replaceChildren(el("p", { class: "hint" }, "Fix the problem listed above first.")); return; }
   const name = (id) => catOf(S.draft, id)?.label || id, q = (xs) => [...new Set(xs)].map((x) => `“${x}”`).join(", ");
-  if (r.kept) { out.replaceChildren(el("p", { class: "verdict yes" }, `Kept in ${r.categories.map(name).join("; ")}`), el("p", {}, `Because of ${q([...r.phrases, ...r.context_phrases].map((x) => x.phrase))}${r.context_phrases.length && !r.phrases.length ? ` beside ${q(r.context)}` : ""}.`), r.rescued_by.length ? el("p", {}, `The exception ${q(r.rescued_by)} stopped it being dropped.`) : ""); return; }
-  const why = r.dropped_by.length ? `${q(r.dropped_by)} ${r.dropped_by.length > 1 ? "are" : "is"} in the titles to drop.` : r.needs_context.length ? `${q(r.needs_context.map((x) => x.phrase))} ${new Set(r.needs_context.map((x) => x.phrase)).size > 1 ? "only count" : "only counts"} beside a context word, and there isn't one.` : "No phrase matches it.";
+  if (r.kept) { out.replaceChildren(el("p", { class: "verdict yes" }, `Kept in ${r.categories.map(name).join("; ")}`), el("p", {}, `Because of ${q([...r.phrases, ...r.context_phrases].map((x) => x.phrase))}${r.context_phrases.length && !r.phrases.length ? ` beside ${q(r.context)}` : ""}.`), r.rescued_by.length ? el("p", {}, `The exception ${q(r.rescued_by)} stopped it being dropped.`) : "", r.left_out.length ? el("p", {}, `Not in ${name(r.left_out[0].category)}, which leaves out titles with ${q(r.left_out.map((x) => x.phrase))}.`) : ""); return; }
+  const why = r.dropped_by.length ? `${q(r.dropped_by)} ${r.dropped_by.length > 1 ? "are" : "is"} in the titles to drop.` : r.left_out.length ? `${name(r.left_out[0].category)} leaves out titles with ${q(r.left_out.map((x) => x.phrase))}.` : r.needs_context.length ? `${q(r.needs_context.map((x) => x.phrase))} ${new Set(r.needs_context.map((x) => x.phrase)).size > 1 ? "only count" : "only counts"} beside a context word, and there isn't one.` : "No phrase matches it.";
   const phrase = el("input", { type: "text", "aria-label": "Phrase to add", maxlength: S.limits.length }); phrase.value = tidy(t).slice(0, S.limits.length);
   const where = el("select", { "aria-label": "Add it to" }, ...(r.dropped_by.length ? [el("option", { value: "_unless" }, "Exceptions")] : S.draft.categories.filter((c) => c.on).map((c) => el("option", { value: c.id }, c.label))));
   if (!r.dropped_by.length && r.needs_context.length) where.value = r.needs_context[0].category;

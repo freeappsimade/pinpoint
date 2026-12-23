@@ -92,6 +92,7 @@ class Rules:
         self.catch_all = {c["id"] for c in self.cats if c["catch_all"]}
         self.title = {c["id"]: _phrase_rx(c["title"]) for c in self.cats}
         self.weak = {c["id"]: _phrase_rx(c["needs_context"]) for c in self.cats}
+        self.never = {c["id"]: _phrase_rx(c.get("not_title") or []) for c in self.cats}
         self.desc = {c["id"]: _phrase_rx(c["description"]) for c in self.cats}
         self.context = _phrase_rx(doc["context_words"])
         self.drop = _phrase_rx(doc["drop"])
@@ -101,6 +102,10 @@ class Rules:
     def stamp(self) -> str:
         return f"{CLASSIFY_VERSION}.{self.rev}"
 
+    def left_out(self, k: str, t: str) -> bool:
+        """Is this title one the category leaves out? It can still be kept by another category."""
+        return bool(self.never[k] and self.never[k].search(t))
+
     def title_hits(self, t: str) -> list[str]:
         """Categories whose phrases are in this title. Takes title_text() output."""
         if not t or self.drop and self.drop.search(t) and not (self.unless and self.unless.search(t)):
@@ -108,31 +113,35 @@ class Rules:
         hits = [k for k, rx in self.title.items() if rx and rx.search(t)]
         if self.context and self.context.search(t):
             hits += [k for k, rx in self.weak.items() if rx and k not in hits and rx.search(t)]
-        return hits
+        return [k for k in hits if not self.left_out(k, t)]
 
-    def finish(self, hits: list[str], description: str = "") -> list[str]:
-        """Add categories the description supports, then let catch-alls give way to specific ones."""
+    def finish(self, hits: list[str], description: str = "", t: str = "") -> list[str]:
+        """Add categories the description supports, then let catch-alls give way to specific ones. t is title_text() output."""
         if not hits:
             return []
         if description:
-            hits = hits + [k for k, rx in self.desc.items() if rx and k not in hits and _two_different(rx, description)]
+            hits = hits + [k for k, rx in self.desc.items() if rx and k not in hits and not self.left_out(k, t) and _two_different(rx, description)]
         ordered = [k for k in self.title if k in hits]
         return [k for k in ordered if k not in self.catch_all] or ordered
 
     def categories(self, title: str, description: str = "") -> list[str]:
-        return self.finish(self.title_hits(title_text(title)), description)
+        t = title_text(title)
+        return self.finish(self.title_hits(t), description, t)
 
     def explain(self, title: str) -> dict:
         """Why a title is kept or dropped, naming the phrases responsible."""
         t = title_text(title)
         found = lambda phrases: [p for p in phrases if (rx := _phrase_rx([p])) and rx.search(t)]  # noqa: E731
-        strong = [{"category": c["id"], "phrase": p} for c in self.cats for p in found(c["title"])]
+        out = {c["id"] for c in self.cats if self.left_out(c["id"], t)}
+        strong = [{"category": c["id"], "phrase": p} for c in self.cats if c["id"] not in out for p in found(c["title"])]
         context = found(self.doc["context_words"])
-        weak = [{"category": c["id"], "phrase": p} for c in self.cats for p in found(c["needs_context"])]
+        weak = [{"category": c["id"], "phrase": p} for c in self.cats if c["id"] not in out for p in found(c["needs_context"])]
         drop, unless = found(self.doc["drop"]), found(self.doc["drop_unless"])
         cats = self.categories(title)
+        wanted = [c for c in self.cats if c["id"] in out and (found(c["title"]) or context and found(c["needs_context"]))]
         return {"kept": bool(cats), "categories": cats, "phrases": strong, "context_phrases": weak if context else [],
-                "context": context, "needs_context": [] if context else weak, "dropped_by": [] if unless else drop, "rescued_by": unless if drop else []}
+                "context": context, "needs_context": [] if context else weak, "dropped_by": [] if unless else drop, "rescued_by": unless if drop else [],
+                "left_out": [{"category": c["id"], "phrase": p} for c in wanted for p in found(c["not_title"])]}
 
 
 CLASSIFY_VERSION = 3  # raise when the location or work-mode logic below changes, so stored postings are re-read

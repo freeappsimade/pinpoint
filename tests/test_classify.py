@@ -1,5 +1,6 @@
+import json
 import pytest
-from app.classify import (rules, parse_location, parse_locations, work_mode, mode_from_description,
+from app.classify import (DEFAULTS, Rules, rules, parse_location, parse_locations, work_mode, mode_from_description,
                           mode_from_field, mode_from_record, clean)
 
 @pytest.mark.parametrize("title,want", [
@@ -22,6 +23,14 @@ from app.classify import (rules, parse_location, parse_locations, work_mode, mod
     ("SOC Analyst", ["other"]), ("Software Engineer - Security", ["other"]), ("Staff Engineer, National Security", []),
     ("Information Security Officer", ["other"]),
     ("Information Systems Security Officer (ISSO)", ["other"]),
+    ("Cybersecurity Incident Response Analyst", ["ir"]), ("Senior Incident Response Consultant", ["ir"]), ("Principal Consultant, DFIR", ["ir"]),
+    ("Digital Forensic Examiner", ["ir"]), ("Senior Cybersecurity Incident Handler", ["ir"]), ("Security Engineer, Detection & Response", ["ir"]),
+    ("Incident & Problem Management Engineer", []), ("Forensic Toxicology Scientist", []),
+    # threat hunting is mid-level only: other levels fall back to "other"
+    ("Threat Hunter", ["hunt"]), ("Security Engineer II, Threat Hunter", ["hunt"]), ("Cyber Threat-Hunting Analyst", ["hunt"]),
+    ("Senior Threat Hunter", ["other"]), ("Sr. Threat Hunter", ["other"]), ("Threat Hunting Engineer Lead", ["other"]), ("Manager, Threat Hunting", ["other"]),
+    ("Junior Threat Hunter", ["other"]), ("Threat Hunting & Incident Response Analyst", ["ir", "hunt"]), ("Senior Threat Hunter, Incident Response", ["ir"]),
+    ("Hunting Department Associate", []), ("Store Manager Huntington", []),
     # not security work
     ("Security Guard", []), ("Armed Security Officer", []), ("Compliance Officer", []),
     ("Credit Risk Analyst", []), ("Social Security Specialist", []), ("Securities Operations Analyst", []),
@@ -32,6 +41,17 @@ from app.classify import (rules, parse_location, parse_locations, work_mode, mod
 ])
 def test_categories(title, want):
     assert rules().categories(title) == want
+
+def test_left_out_titles_stay_out_whatever_the_description_says():
+    doc = json.loads(DEFAULTS.read_text("utf-8"))
+    next(c for c in doc["categories"] if c["id"] == "hunt")["description"] = ["threat hunting", "hypothesis"]
+    r, text = Rules(doc), "Hypothesis driven threat hunting."
+    assert r.categories("Security Analyst", text) == ["hunt"] and r.categories("Senior Security Analyst", text) == ["other"]
+    e = r.explain("Senior Threat Hunter")
+    assert e["kept"] and e["categories"] == ["other"] and e["left_out"] == [{"category": "hunt", "phrase": "senior"}]
+    assert {"category": "hunt", "phrase": "threat hunt*"} not in e["phrases"]
+    assert r.explain("Senior Cloud Security Engineer")["left_out"] == []
+
 
 def test_description_adds_category_only_with_two_signals():
     r = rules()

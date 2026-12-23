@@ -19,7 +19,9 @@
       {"term": "red team", "on": true},
       {"term": "FedRAMP", "on": true},
       {"term": "IT audit", "on": true},
-      {"term": "IT controls", "on": true}
+      {"term": "IT controls", "on": true},
+      {"term": "incident response", "on": true},
+      {"term": "threat hunting", "on": true}
     ]
   },
   "categories": [
@@ -30,6 +32,7 @@
       "shown": true,
       "catch_all": false,
       "title": ["vulnerabilit*", "vuln", "exposure management", "attack surface", "patch management", "penetration test*", "pen test*", "pentest*", "red team*", "offensive security", "ethical hack*", "bug bounty", "security testing"],
+      "not_title": [],
       "needs_context": [],
       "description": ["vulnerability management", "vulnerability remediation", "vulnerability scanning", "qualys", "tenable", "rapid7", "cvss"]
     },
@@ -40,6 +43,7 @@
       "shown": true,
       "catch_all": false,
       "title": ["application security", "app security", "appsec", "app sec", "software security", "secure software", "secure sdlc", "secure development", "secure code", "code security", "devsecops", "dev sec ops", "security champion*", "api security", "software supply chain security", "web security", "mobile security", "security by design", "secure by design", "threat model*"],
+      "not_title": [],
       "needs_context": [],
       "description": ["application security", "secure sdlc", "secure software development", "sast", "dast", "software composition analysis", "owasp", "threat modeling", "devsecops"]
     },
@@ -50,6 +54,7 @@
       "shown": true,
       "catch_all": false,
       "title": ["product security", "product cybersecurity", "product cyber security", "psirt", "sbom", "embedded security", "firmware security", "hardware security", "device security", "device cybersecurity", "vehicle cybersecurity", "vehicle security"],
+      "not_title": [],
       "needs_context": [],
       "description": ["product security incident response", "psirt", "sbom", "iso 21434", "iec 62443", "fda premarket cybersecurity", "embedded security"]
     },
@@ -60,8 +65,31 @@
       "shown": true,
       "catch_all": false,
       "title": ["grc", "governance risk and compliance", "governance risk compliance", "governance risk & compliance", "cyber risk", "cybersecurity risk", "cyber security risk", "information security risk", "security risk", "it risk", "technology risk", "tech risk", "security compliance", "it compliance", "technology compliance", "security governance", "it governance", "security assurance", "security audit*", "it audit*", "technology audit*", "security polic*", "iso 27001", "fedramp", "cmmc", "pci dss", "security controls", "it controls", "nist"],
+      "not_title": [],
       "needs_context": ["governance", "risk", "compliance", "audit*", "controls", "third party risk", "third-party risk", "vendor risk", "assurance"],
       "description": ["iso 27001", "nist csf", "nist 800-53", "fedramp", "soc 2", "pci dss", "grc tool", "governance, risk"]
+    },
+    {
+      "id": "ir",
+      "label": "Incident response",
+      "on": true,
+      "shown": true,
+      "catch_all": false,
+      "title": ["incident response", "incident responder*", "incident handler*", "incident handling", "cyber incident*", "cybersecurity incident*", "cyber security incident*", "security incident*", "detection and response", "detection & response", "threat response", "threat responder*", "breach response", "dfir", "digital forensic*", "computer forensic*", "cyber forensic*", "csirt", "cirt", "sirt"],
+      "not_title": [],
+      "needs_context": ["incident commander*", "incident investigat*"],
+      "description": ["dfir", "digital forensics", "forensic analysis", "memory forensics", "incident handling", "incident responder", "nist 800-61"]
+    },
+    {
+      "id": "hunt",
+      "label": "Threat hunting (mid-level)",
+      "on": true,
+      "shown": true,
+      "catch_all": false,
+      "title": ["threat hunt*", "cyber hunt*", "hunt analyst*", "hunt engineer*", "hunt team"],
+      "not_title": ["senior", "sr", "staff", "principal", "lead", "leader", "manager", "director", "head", "chief", "vp", "vice president", "distinguished", "fellow", "supervisor", "iv", "junior", "jr", "entry level", "intern", "interns", "internship*", "apprentice*", "co-op", "graduate", "student*"],
+      "needs_context": ["hunting"],
+      "description": []
     },
     {
       "id": "other",
@@ -70,6 +98,7 @@
       "shown": false,
       "catch_all": true,
       "title": ["cybersecurity", "cyber security", "cyber", "information security", "infosec", "info sec", "it security", "network security", "cloud security", "data security", "security engineer*", "security architect*", "security analyst*", "security operations", "security researcher*", "security automation", "security software engineer*", "security developer*", "security consultant*", "security program manager*", "identity and access", "identity & access", "iam", "privileged access", "threat", "incident response", "soc analyst", "siem", "detection engineer*", "digital forensics", "dfir", "ciso", "biso", "enterprise security", "infrastructure security", "endpoint security", "platform security", "ai security", "ot security", "cryptograph*", "zero trust", "engineer security", "security technical program manager*", "security systems engineer*", "security data engineer*", "security infrastructure", "information system* security", "isso", "issm"],
+      "not_title": [],
       "needs_context": [],
       "description": []
     }
