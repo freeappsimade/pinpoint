@@ -1,6 +1,6 @@
 # Exact versions the tests passed with. Needs Python 3.11 or newer.
 # To update: change them together, run the tests, then raise the version in app/__init__.py.
-starlette==1.10.0
+starlette==1.11.2
 uvicorn==0.58.0
 httpx==0.29.0
 anyio==4.16.0
